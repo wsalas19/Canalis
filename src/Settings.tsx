@@ -255,6 +255,12 @@ function SettingsApp() {
               setShowCityDropdown={settings.setShowCityDropdown}
               selectCity={settings.selectCity}
               handleCityClear={settings.handleCityClear}
+              assistantEnabled={settings.assistantEnabled}
+              toggleAssistant={settings.toggleAssistant}
+              aiBaseUrl={settings.aiBaseUrl}
+              handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
+              aiModel={settings.aiModel}
+              handleAiModelChange={settings.handleAiModelChange}
               statusWidgets={settings.statusWidgets}
               handleWidgetsChange={settings.handleWidgetsChange}
               hasBattery={settings.hasBattery}

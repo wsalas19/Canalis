@@ -30,7 +30,7 @@ import { NotchClock, StopwatchReadout } from "./components/NotchClock";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { NotchTour } from "./components/NotchTour";
 import { useStopwatch } from "./hooks/useStopwatch";
-import { t as translate, useT } from "./i18n";
+import { t as translate, timeAgo, useT } from "./i18n";
 import { NotchShelf, useShelf } from "./components/NotchShelf";
 import { parseCcLayout, parsePanelOrder, resolveCcLayout, type CcKind } from "./panelOrder";
 import { NotchProgressBorder } from "./components/NotchProgressBorder";
@@ -105,6 +105,15 @@ const playTimerChime = () => {
     harmonic.stop(start + at + 1.5);
   });
 };
+
+// Shape of the rows returned by the Rust `chat_sessions` command. The notch only
+// reads them to render its satellite panel.
+interface ChatSessionRow {
+  id: string;
+  title: string;
+  updatedAt: number;
+  lastMessage: string;
+}
 
 // Simple SVG icons
 function WifiIcon({ enabled, connected }: { enabled: boolean; connected: boolean }) {
@@ -721,6 +730,7 @@ function AppNotch() {
   // Settings state
   const [settingsWeatherEnabled, setSettingsWeatherEnabled] = useState(() => localStorage.getItem("nectar-weather-enabled") !== "false");
   const [settingsWeatherBlockEnabled, setSettingsWeatherBlockEnabled] = useState(() => localStorage.getItem("nectar-weather-block-enabled") === "true");
+  const [settingsAssistantEnabled, setSettingsAssistantEnabled] = useState(() => localStorage.getItem("nectar-assistant-enabled") === "true");
   const [settingsCalendarEnabled, setSettingsCalendarEnabled] = useState(() => localStorage.getItem("nectar-calendar-enabled") !== "false");
   const [settingsTimerEnabled, setSettingsTimerEnabled] = useState(
     () => (localStorage.getItem("nectar-timer-enabled") ?? localStorage.getItem("nectar-calendar-enabled")) !== "false",
@@ -753,7 +763,7 @@ function AppNotch() {
     const index = ccResolved[kind].indexOf(id);
     return index < 0 ? { display: 'none' as const } : { order: index };
   };
-  const rememberedModeRef = useRef<"command-center" | "calendar" | "weather" | null>(null);
+  const rememberedModeRef = useRef<"command-center" | "calendar" | "weather" | "assistant" | null>(null);
   const [settingsVisualizerEnabled, setSettingsVisualizerEnabled] = useState(() => localStorage.getItem("nectar-visualizer-enabled") !== "false");
   const [settingsAlbumArtEnabled, setSettingsAlbumArtEnabled] = useState(() => localStorage.getItem("nectar-media-album-art-enabled") !== "false");
   const [settingsAmbienceEnabled, setSettingsAmbienceEnabled] = useState(() => localStorage.getItem("nectar-media-ambience-enabled") !== "false");
@@ -799,6 +809,64 @@ function AppNotch() {
   } = useWeather(settingsWeatherEnabled, isVisible && !isHidden && !isFullscreen, settingsWeatherBlockEnabled);
   const tempSuffix = tempUnit === "fahrenheit" ? "F" : "C";
 
+  // Assistant satellite: the notch never streams; it shows the newest assistant
+  // reply and the last sessions, and listens for the chat window's completion
+  // events. A read-on-mount covers everything that happened while it was closed.
+  const [assistantSessions, setAssistantSessions] = useState<ChatSessionRow[]>([]);
+  const [assistantLatest, setAssistantLatest] = useState("");
+
+  useEffect(() => {
+    if (!settingsAssistantEnabled) return;
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const rows = await invoke<ChatSessionRow[]>("chat_sessions");
+        const list = Array.isArray(rows) ? rows : [];
+        if (cancelled) return;
+        setAssistantSessions(list.slice(0, 3));
+        const newest = list[0];
+        if (!newest) {
+          setAssistantLatest("");
+          return;
+        }
+        const messages = await invoke<{ role: string; content: string }[]>("chat_session", { id: newest.id });
+        if (cancelled) return;
+        const lastReply = (Array.isArray(messages) ? messages : [])
+          .slice()
+          .reverse()
+          .find((m) => m.role === "assistant" && typeof m.content === "string" && m.content.trim());
+        setAssistantLatest(lastReply ? lastReply.content.trim() : "");
+      } catch {
+        /* keep the current readout */
+      }
+    };
+
+    load();
+
+    const subs = [
+      listen<{ sessionId: string; text?: string; message?: { role?: string; content?: string } }>("chat-done", ({ payload }) => {
+        const text =
+          typeof payload.text === "string" && payload.text
+            ? payload.text
+            : typeof payload.message?.content === "string"
+              ? payload.message.content
+              : "";
+        if (text) setAssistantLatest(text);
+        load();
+      }),
+      listen<{ sessionId: string; message: string }>("chat-error", () => {
+        load();
+      }),
+    ];
+
+    return () => {
+      cancelled = true;
+      subs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [settingsAssistantEnabled]);
+
+
   const refreshNotchMode = () => {
     invoke<string>('get_notch_mode_for_window').then(setNotchMode).catch(() => {});
   };
@@ -826,6 +894,7 @@ function AppNotch() {
 
       setSettingsWeatherEnabled(getVal("nectar-weather-enabled", "true") !== "false");
       setSettingsWeatherBlockEnabled(getVal("nectar-weather-block-enabled", "false") === "true");
+      setSettingsAssistantEnabled(getVal("nectar-assistant-enabled", "false") === "true");
       setSettingsCalendarEnabled(getVal("nectar-calendar-enabled", "true") !== "false");
       setSettingsTimerEnabled((getVal("nectar-timer-enabled") ?? getVal("nectar-calendar-enabled", "true")) !== "false");
       setSettingsTimerSoundEnabled(getVal("nectar-timer-sound-enabled", "true") !== "false");
@@ -972,6 +1041,7 @@ function AppNotch() {
     {
       "nectar-weather-enabled": setSettingsWeatherEnabled,
       "nectar-weather-block-enabled": setSettingsWeatherBlockEnabled,
+      "nectar-assistant-enabled": setSettingsAssistantEnabled,
       "nectar-calendar-enabled": setSettingsCalendarEnabled,
       "nectar-timer-enabled": setSettingsTimerEnabled,
       "nectar-timer-sound-enabled": setSettingsTimerSoundEnabled,
@@ -1107,14 +1177,15 @@ function AppNotch() {
     const modes: NectarMode[] = panelOrder
       ? [...panelOrder]
       : musicBeforeStatus
-        ? ['command-center', 'music', 'status', 'calendar', 'shelf']
-        : ['command-center', 'status', 'music', 'calendar', 'shelf'];
+        ? ['command-center', 'music', 'status', 'calendar', 'shelf', 'assistant']
+        : ['command-center', 'status', 'music', 'calendar', 'shelf', 'assistant'];
     if (settingsWeatherBlockEnabled && settingsWeatherEnabled) modes.push('weather');
     return modes.filter(m => {
       if (m === 'music' && (!settingsMusicModeEnabled || !mediaInfo.has_media)) return false;
       if (m === 'calendar' && !productivityEnabled) return false;
       if (m === 'shelf' && (!isNotchWindow || settingsLegacyMode || !panelShelf)) return false;
       if (m === 'command-center' && !panelControlCenter) return false;
+      if (m === 'assistant' && !settingsAssistantEnabled) return false;
       return true;
     });
   };
@@ -1871,11 +1942,12 @@ function AppNotch() {
     if (
       (nectarMode === 'command-center' && !panelControlCenter) ||
       (nectarMode === 'shelf' && !panelShelf) ||
-      (nectarMode === 'weather' && (!settingsWeatherBlockEnabled || !settingsWeatherEnabled))
+      (nectarMode === 'weather' && (!settingsWeatherBlockEnabled || !settingsWeatherEnabled)) ||
+      (nectarMode === 'assistant' && !settingsAssistantEnabled)
     ) {
       setNectarMode('status');
     }
-  }, [nectarMode, panelControlCenter, panelShelf, settingsWeatherBlockEnabled, settingsWeatherEnabled]);
+  }, [nectarMode, panelControlCenter, panelShelf, settingsWeatherBlockEnabled, settingsWeatherEnabled, settingsAssistantEnabled]);
 
   // Music mode shows any time we have media info (playing or paused) and music mode setting is enabled
   const isMusicMode = mediaInfo.has_media && nectarMode === 'music' && settingsMusicModeEnabled;
@@ -1898,6 +1970,7 @@ function AppNotch() {
     if (nectarMode === 'tour') return 380;
     if (nectarMode === 'shelf') return Math.max(300, Math.min(120 + shelf.items.length * 62, 460));
     if (nectarMode === 'weather') return 360 + dualClockExtra;
+    if (nectarMode === 'assistant') return 360 + dualClockExtra;
     if (isCalendarMode) return Math.max(settingsCalendarEnabled && showClockColumn ? 480 : settingsCalendarEnabled ? 310 : 270, 140 + dualClockExtra);
     if (nectarMode === 'command-center' && isHovered) {
       const totalWidgets = statusWidgets.left.length + statusWidgets.right.length;
@@ -1930,6 +2003,7 @@ function AppNotch() {
     if (nectarMode === 'tour') return 210;
     if (nectarMode === 'shelf') return shelf.items.length === 0 ? 96 : 130;
     if (nectarMode === 'weather') return 360;
+    if (nectarMode === 'assistant') return 240;
     if (nectarMode === 'calendar') return settingsCalendarEnabled ? (caldav.connected ? 350 : 310) : 262;
     if (nectarMode === 'command-center') {
       if (!isHovered) return 36;
@@ -1953,7 +2027,8 @@ function AppNotch() {
 
   const isCalendarMode = nectarMode === 'calendar';
   const isWeatherMode = nectarMode === 'weather';
-  const isPanelMode = isCalendarMode || isWeatherMode;
+  const isAssistantMode = nectarMode === 'assistant';
+  const isPanelMode = isCalendarMode || isWeatherMode || isAssistantMode;
 
   // Album tints the whole notch, collapsed pill included. The expanded state
   // reads --nectar-bg-expanded and the muted/border vars live on :root, so all
@@ -2041,11 +2116,11 @@ function AppNotch() {
         }}
         onHoverEnd={() => {
           setIsHovered(false);
-          if (nectarMode === 'command-center' || nectarMode === 'calendar' || nectarMode === 'weather') rememberedModeRef.current = nectarMode;
+          if (nectarMode === 'command-center' || nectarMode === 'calendar' || nectarMode === 'weather' || nectarMode === 'assistant') rememberedModeRef.current = nectarMode;
           const targetMode = mediaInfo.has_media && isPlaying && settingsMusicCompactNotch ? 'music' : 'status';
           if (nectarMode === 'music') {
             setNectarMode(targetMode);
-          } else if (nectarMode === 'command-center' || nectarMode === 'calendar' || nectarMode === 'status' || nectarMode === 'shelf' || nectarMode === 'weather') {
+          } else if (nectarMode === 'command-center' || nectarMode === 'calendar' || nectarMode === 'status' || nectarMode === 'shelf' || nectarMode === 'weather' || nectarMode === 'assistant') {
             setNectarMode(targetMode);
           }
         }}
@@ -2793,6 +2868,58 @@ function AppNotch() {
                         stopwatch={stopwatch}
                       />
                     )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Assistant satellite */}
+              <AnimatePresence>
+                {settingsAssistantEnabled && isAssistantMode && (
+                  <motion.div
+                    key="assistant"
+                    className="assistant-panel-wrap"
+                    onClick={(e) => e.stopPropagation()}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.1 } }}
+                    transition={{ type: "spring", stiffness: 400, damping: 30 }}
+                  >
+                    <div className="assistant-panel">
+                      <div className="assistant-head">
+                        <span className="assistant-head-title">{t("assistant.title")}</span>
+                        <button
+                          className="assistant-open"
+                          onClick={() => invoke("open_chat_window").catch(() => {})}
+                        >
+                          {t("assistant.open")}
+                        </button>
+                      </div>
+
+                      <div className={`assistant-latest${assistantLatest ? "" : " empty"}`}>
+                        {assistantLatest || t("assistant.empty")}
+                      </div>
+
+                      <div className="assistant-recent-label">{t("assistant.recent")}</div>
+                      <div className="assistant-recent">
+                        {assistantSessions.length === 0 ? (
+                          <div className="assistant-muted">{t("assistant.noSessions")}</div>
+                        ) : (
+                          assistantSessions.map((s) => (
+                            <button
+                              key={s.id}
+                              className="assistant-session"
+                              title={s.lastMessage}
+                              onClick={() => invoke("open_chat_window").catch(() => {})}
+                            >
+                              <span className="assistant-session-title">
+                                {s.title?.trim() || t("assistant.untitled")}
+                              </span>
+                              <span className="assistant-session-time">{timeAgo(s.updatedAt, t)}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>

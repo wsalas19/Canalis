@@ -896,6 +896,11 @@ input:checked + .slider:before {
   width: 172px;
 }
 
+/* Base URL / model rows in Notch › Assistant need room for the full URL. */
+.assistant-field-row {
+  width: 260px;
+}
+
 .font-input-row input {
   width: 100%;
   min-width: 0;

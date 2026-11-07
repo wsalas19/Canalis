@@ -2065,10 +2065,12 @@ const AUXILIARY_WINDOW_IDLE_SECS: u64 = 300;
 /// an earlier close cannot destroy a window that has since been reopened.
 static SETTINGS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CALENDAR_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CHAT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Guards so two concurrent callers cannot build the same window twice.
 static SETTINGS_CREATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CALENDAR_CREATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CHAT_CREATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tab requested before the settings window existed. Taken by the window on mount.
 static PENDING_SETTINGS_TAB: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -2225,6 +2227,22 @@ pub fn ensure_calendar_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     None
 }
 
+pub fn ensure_chat_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(win) = app.get_webview_window("chat") {
+        CHAT_GEN.fetch_add(1, Ordering::AcqRel);
+        return Some(win);
+    }
+    if CHAT_CREATING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    create_auxiliary_window(
+        app, "chat", "Canalis Assistant", "chat.html",
+        720.0, 640.0, 480.0, 420.0,
+        &CHAT_CREATING, &CHAT_GEN,
+    );
+    None
+}
+
 fn bring_window_to_front(app: &AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.show();
@@ -2278,6 +2296,13 @@ pub fn take_pending_settings_tab() -> Option<String> {
 pub fn open_calendar_window(app: AppHandle) {
     if ensure_calendar_window(&app).is_some() {
         bring_window_to_front(&app, "calendar");
+    }
+}
+
+#[tauri::command]
+pub fn open_chat_window(app: AppHandle) {
+    if ensure_chat_window(&app).is_some() {
+        bring_window_to_front(&app, "chat");
     }
 }
 

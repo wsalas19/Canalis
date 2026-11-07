@@ -44,6 +44,8 @@ pub fn log_dir() -> Option<PathBuf> {
 
 pub fn log(msg: &str) {
     let Some(dir) = LOG_DIR.get() else { return };
+    let clean = redact(msg);
+    let msg = clean.as_deref().unwrap_or(msg);
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(LOG_FILE);
     if fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
@@ -149,9 +151,62 @@ fn running_conflicts() -> String {
 
 fn sensitive_key(key: &str) -> bool {
     let k = key.to_lowercase();
-    ["caldav", "ics", "token", "password", "email", "account", "url", "location", "weather-cached"]
+    ["caldav", "ics", "token", "password", "email", "account", "url", "location", "weather-cached", "api-key", "apikey", "api_key"]
         .iter()
         .any(|s| k.contains(s))
+}
+
+/// Masks credentials that could reach the log: bearer tokens, `Authorization` /
+/// `api_key` values and `sk-`-shaped keys. Returns the rewritten line only when
+/// something was actually masked, so callers keep the original otherwise.
+fn secret_name(name: &str) -> bool {
+    let name = name.trim_matches(|c: char| "\"'=:,;()[]{}<>".contains(c)).to_ascii_lowercase();
+    name.ends_with("authorization")
+        || name.ends_with("password")
+        || matches!(name.as_str(), "bearer" | "api_key" | "api-key" | "apikey")
+}
+
+fn redact(msg: &str) -> Option<String> {
+    let mut changed = false;
+    let mut mask_next = false;
+    let mut out = String::with_capacity(msg.len());
+    for (i, part) in msg.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let bare = part.trim_matches(|c: char| "\"'=:,;()[]{}<>".contains(c));
+        if mask_next {
+            // Keep the scheme readable, hide the credential itself.
+            if bare.eq_ignore_ascii_case("bearer") {
+                out.push_str(part);
+                continue;
+            }
+            out.push_str("[redacted]");
+            mask_next = false;
+            changed = true;
+            continue;
+        }
+        if let Some((name, _)) = part.split_once('=') {
+            if secret_name(name) {
+                out.push_str(name.trim_end());
+                out.push_str("=[redacted]");
+                changed = true;
+                continue;
+            }
+        }
+        if secret_name(bare) {
+            out.push_str(part);
+            mask_next = true;
+            continue;
+        }
+        if bare.to_ascii_lowercase().starts_with("sk-") || bare.to_ascii_lowercase().starts_with("sk_") {
+            out.push_str("[redacted]");
+            changed = true;
+            continue;
+        }
+        out.push_str(part);
+    }
+    changed.then_some(out)
 }
 
 fn settings_snapshot() -> String {
@@ -252,4 +307,28 @@ pub fn build_report(app: &AppHandle) -> String {
         let _ = fs::write(dir.join(REPORT_FILE), &report);
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_bearer_tokens_and_key_shapes() {
+        assert_eq!(
+            redact("POST Authorization: Bearer sk-abc123").as_deref(),
+            Some("POST Authorization: Bearer [redacted]")
+        );
+        assert_eq!(redact("api_key=secret-value").as_deref(), Some("api_key=[redacted]"));
+        assert_eq!(redact("prefix sk-live-123456 suffix").as_deref(), Some("prefix [redacted] suffix"));
+        assert_eq!(redact("keep the rest"), None);
+        assert_eq!(redact("status 200 from http://localhost"), None);
+    }
+
+    #[test]
+    fn hides_ai_settings_from_reports() {
+        assert!(sensitive_key("nectar-ai-api-key"));
+        assert!(sensitive_key("nectar-ai-base-url"));
+        assert!(!sensitive_key("nectar-ai-model"));
+    }
 }

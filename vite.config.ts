@@ -40,6 +40,7 @@ export default defineConfig(async () => ({
         overlay: "overlay.html",
         settings: "settings.html",
         calendar: "calendar.html",
+        chat: "chat.html",
         dock: "dock.html",
       },
     },

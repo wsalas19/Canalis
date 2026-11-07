@@ -32,6 +32,7 @@ import { DualClockPicker } from "../components/DualClockPicker";
 import { zoneOffsetLabel } from "../dualClock";
 import type { WidgetConfig, MonitorInfo, MonitorMode } from "./types";
 import { usePerMonitor } from "./usePerMonitor";
+import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL } from "./useSettings";
 import { useT } from "../i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -104,6 +105,12 @@ interface NotchTabProps {
   setShowCityDropdown: (show: boolean) => void;
   selectCity: (city: { name: string; country: string; latitude: number; longitude: number }) => void;
   handleCityClear: () => void;
+  assistantEnabled: boolean;
+  toggleAssistant: () => void;
+  aiBaseUrl: string;
+  handleAiBaseUrlChange: (value: string) => void;
+  aiModel: string;
+  handleAiModelChange: (value: string) => void;
   statusWidgets: WidgetConfig;
   handleWidgetsChange: (config: WidgetConfig) => void;
   hasBattery: boolean;
@@ -179,6 +186,12 @@ export function NotchTab({
   setShowCityDropdown,
   selectCity,
   handleCityClear,
+  assistantEnabled,
+  toggleAssistant,
+  aiBaseUrl,
+  handleAiBaseUrlChange,
+  aiModel,
+  handleAiModelChange,
   statusWidgets,
   handleWidgetsChange,
   hasBattery,
@@ -417,6 +430,43 @@ export function NotchTab({
             resetLabel={t("notch.panelOrder.reset")}
           />
         </SettingRow>
+      </SettingSection>
+
+      <SettingSection id="notch-assistant" title={t("notch.assistant.group")}>
+        <SettingRow icon={Sparkles} label={t("notch.assistant.enable")} desc={t("notch.assistant.enable.desc")} divider={assistantEnabled}>
+          <label className="toggle-switch">
+            <input type="checkbox" checked={assistantEnabled} onChange={toggleAssistant} />
+            <span className="slider"></span>
+          </label>
+        </SettingRow>
+
+        {assistantEnabled && (
+          <>
+            <SettingRow icon={Globe} label={t("notch.assistant.baseUrl")} desc={t("notch.assistant.baseUrl.desc")}>
+              <div className="font-input-row assistant-field-row">
+                <input
+                  type="text"
+                  value={aiBaseUrl}
+                  spellCheck={false}
+                  placeholder={DEFAULT_AI_BASE_URL}
+                  onChange={(e) => handleAiBaseUrlChange(e.target.value)}
+                />
+              </div>
+            </SettingRow>
+
+            <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")} divider={false}>
+              <div className="font-input-row assistant-field-row">
+                <input
+                  type="text"
+                  value={aiModel}
+                  spellCheck={false}
+                  placeholder={DEFAULT_AI_MODEL}
+                  onChange={(e) => handleAiModelChange(e.target.value)}
+                />
+              </div>
+            </SettingRow>
+          </>
+        )}
       </SettingSection>
 
       <SettingSection id="notch-cc" title={t("notch.section.cc")}>

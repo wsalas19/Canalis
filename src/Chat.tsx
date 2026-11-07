@@ -1,0 +1,593 @@
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { Effect, EffectState } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { KeyRound, Plus, Send, Square, Trash2 } from "lucide-react";
+import { WindowControls } from "./components/WindowControls";
+import { useSettingsSync } from "./hooks/useSettingsSync";
+import { initTheme } from "./theme";
+import "./typography.css";
+import "./Chat.css";
+
+type Role = "user" | "assistant";
+
+interface Message {
+  id: string;
+  role: Role;
+  content: string;
+  error?: string;
+}
+
+interface SessionRow {
+  id: string;
+  title: string;
+  updatedAt: number;
+  lastMessage: string;
+}
+
+interface ChunkEvent {
+  sessionId: string;
+  delta: string;
+}
+
+interface DoneEvent {
+  sessionId: string;
+  message?: { role?: string; content?: string } | string;
+  text?: string;
+  model?: string;
+}
+
+interface ErrorEvent {
+  sessionId: string;
+  message: string;
+}
+
+const BASE_URL_KEY = "nectar-ai-base-url";
+const MODEL_KEY = "nectar-ai-model";
+const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const DEFAULT_MODEL = "gpt-4o-mini";
+const MAX_INPUT_HEIGHT = 160;
+
+const EMPTY: Message[] = [];
+const appWindow = getCurrentWebviewWindow();
+
+function newId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readStored(key: string, fallback: string): string {
+  try {
+    const value = localStorage.getItem(key);
+    return value && value.trim() ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+// Base URL and model are settings now, shared with Settings › Notch › Assistant.
+// localStorage is only a first-paint mirror; the write goes through save_setting
+// so every window sees the change through `settings-changed`.
+async function saveChatSetting(key: string, value: string) {
+  remember(key, value);
+  await invoke("save_setting", { key, value });
+}
+
+function toChatMessages(list: Message[]): { role: Role; content: string }[] {
+  return list.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content }));
+}
+
+function ChatWindow() {
+  const [keyReady, setKeyReady] = useState<boolean | null>(null);
+  const [showSetup, setShowSetup] = useState(false);
+  const [baseUrl, setBaseUrl] = useState(() => readStored(BASE_URL_KEY, DEFAULT_BASE_URL));
+  const [model, setModel] = useState(() => readStored(MODEL_KEY, DEFAULT_MODEL));
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [draft, setDraft] = useState("");
+  const [streamingId, setStreamingId] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+
+  const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+
+  useEffect(() => initTheme(), []);
+
+  // Settings are the source of truth for endpoint + model; load them once and
+  // follow live edits from the Settings window.
+  useEffect(() => {
+    invoke<Record<string, unknown>>("load_settings")
+      .then((settings) => {
+        const url = settings?.[BASE_URL_KEY];
+        const modelId = settings?.[MODEL_KEY];
+        if (typeof url === "string" && url.trim()) setBaseUrl(url);
+        if (typeof modelId === "string" && modelId.trim()) setModel(modelId);
+      })
+      .catch(() => {});
+  }, []);
+
+  useSettingsSync({
+    [BASE_URL_KEY]: (value) => {
+      if (typeof value === "string") setBaseUrl(value);
+    },
+    [MODEL_KEY]: (value) => {
+      if (typeof value === "string") setModel(value);
+    },
+  });
+
+  useEffect(() => {
+    appWindow.setEffects({ effects: [Effect.Acrylic], state: EffectState.Active, color: [10, 10, 15, 20] }).catch(() => {});
+    const preventContext = (e: MouseEvent) => e.preventDefault();
+    document.addEventListener("contextmenu", preventContext);
+    return () => document.removeEventListener("contextmenu", preventContext);
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const rows = await invoke<SessionRow[]>("chat_sessions");
+      const incoming = Array.isArray(rows) ? rows : [];
+      const known = new Set(incoming.map((r) => r.id));
+      setSessions((prev) => [...prev.filter((p) => !known.has(p.id)), ...incoming]);
+    } catch {
+      /* keep the current list */
+    }
+  }, []);
+
+  useEffect(() => {
+    invoke<boolean>("ai_key_status")
+      .then((ready) => setKeyReady(Boolean(ready)))
+      .catch(() => setKeyReady(false));
+    refreshSessions();
+  }, [refreshSessions]);
+
+  useEffect(() => {
+    const subs = [
+      listen<ChunkEvent>("chat-chunk", ({ payload }) => {
+        const stream = streamRef.current;
+        if (!stream || stream.sessionId !== payload.sessionId) return;
+        setMessages((prev) => {
+          const list = prev[payload.sessionId];
+          if (!list) return prev;
+          return {
+            ...prev,
+            [payload.sessionId]: list.map((m) =>
+              m.id === stream.messageId ? { ...m, content: m.content + payload.delta } : m,
+            ),
+          };
+        });
+      }),
+      listen<DoneEvent>("chat-done", ({ payload }) => {
+        const stream = streamRef.current;
+        const messageId = stream && stream.sessionId === payload.sessionId ? stream.messageId : null;
+        streamRef.current = null;
+        setStreamingId(null);
+        if (messageId) {
+          const payloadText =
+            typeof payload.text === "string" && payload.text
+              ? payload.text
+              : typeof payload.message === "string"
+                ? payload.message
+                : typeof payload.message?.content === "string"
+                  ? payload.message.content
+                  : "";
+          setMessages((prev) => {
+            const list = prev[payload.sessionId];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [payload.sessionId]: list.map((m) =>
+                m.id === messageId
+                  ? { ...m, content: payloadText || m.content, error: undefined }
+                  : m,
+              ),
+            };
+          });
+        }
+        refreshSessions();
+      }),
+      listen<ErrorEvent>("chat-error", ({ payload }) => {
+        const stream = streamRef.current;
+        if (!stream || stream.sessionId !== payload.sessionId) return;
+        streamRef.current = null;
+        setStreamingId(null);
+        setMessages((prev) => {
+          const list = prev[payload.sessionId];
+          if (!list) return prev;
+          return {
+            ...prev,
+            [payload.sessionId]: list.map((m) =>
+              m.id === stream.messageId ? { ...m, error: payload.message || "Request failed" } : m,
+            ),
+          };
+        });
+      }),
+    ];
+
+    return () => {
+      subs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [refreshSessions]);
+
+  const activeMessages = (activeId ? messages[activeId] : undefined) ?? EMPTY;
+  const activeSession = sessions.find((s) => s.id === activeId) ?? null;
+  const busy = streamingId !== null;
+
+  const title = useMemo(() => {
+    const fromRow = activeSession?.title?.trim();
+    if (fromRow) return fromRow;
+    const firstUser = activeMessages.find((m) => m.role === "user")?.content.split("\n")[0].trim();
+    return firstUser ? firstUser.slice(0, 60) : "New chat";
+  }, [activeSession, activeMessages]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [activeMessages]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
+  }, [draft]);
+
+  useEffect(() => {
+    if (keyReady) inputRef.current?.focus();
+  }, [keyReady]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  };
+
+  const startStream = async (sessionId: string, history: { role: Role; content: string }[]) => {
+    const messageId = newId();
+    setMessages((prev) => ({
+      ...prev,
+      [sessionId]: [...(prev[sessionId] ?? []), { id: messageId, role: "assistant" as Role, content: "" }],
+    }));
+    streamRef.current = { sessionId, messageId };
+    setStreamingId(sessionId);
+    stickRef.current = true;
+    try {
+      await invoke("chat_send", {
+        request: {
+          sessionId,
+          model: model.trim() || DEFAULT_MODEL,
+          baseUrl: baseUrl.trim() || DEFAULT_BASE_URL,
+          messages: history,
+        },
+      });
+    } catch (e) {
+      if (streamRef.current?.messageId !== messageId) return;
+      streamRef.current = null;
+      setStreamingId(null);
+      const message = String(e);
+      setMessages((prev) => ({
+        ...prev,
+        [sessionId]: (prev[sessionId] ?? []).map((m) => (m.id === messageId ? { ...m, error: message } : m)),
+      }));
+    }
+  };
+
+  const send = () => {
+    const text = draft.trim();
+    if (!text || busy || (loadingId !== null && loadingId === activeId)) return;
+
+    const sessionId = activeId ?? newId();
+    if (!activeId) {
+      setActiveId(sessionId);
+      setSessions((prev) => [
+        {
+          id: sessionId,
+          title: text.split("\n")[0].slice(0, 60),
+          updatedAt: Date.now(),
+          lastMessage: text,
+        },
+        ...prev,
+      ]);
+    }
+
+    const history = [...toChatMessages(messages[sessionId] ?? []), { role: "user" as Role, content: text }];
+    setMessages((prev) => ({
+      ...prev,
+      [sessionId]: [...(prev[sessionId] ?? []), { id: newId(), role: "user" as Role, content: text }],
+    }));
+    setDraft("");
+    stickRef.current = true;
+    startStream(sessionId, history);
+  };
+
+  const cancel = () => {
+    const sessionId = streamingId;
+    if (!sessionId) return;
+    streamRef.current = null;
+    setStreamingId(null);
+    invoke("chat_cancel", { sessionId }).catch(() => {});
+  };
+
+  const retry = (messageId: string) => {
+    if (!activeId || busy) return;
+    const list = messages[activeId] ?? EMPTY;
+    const index = list.findIndex((m) => m.id === messageId);
+    if (index < 0) return;
+    const history = toChatMessages(list.slice(0, index));
+    if (history.length === 0) return;
+    setMessages((prev) => ({
+      ...prev,
+      [activeId]: (prev[activeId] ?? EMPTY).filter((m) => m.id !== messageId),
+    }));
+    startStream(activeId, history);
+  };
+
+  const openSession = async (id: string) => {
+    if (id === activeId) return;
+    setActiveId(id);
+    setDraft("");
+    stickRef.current = true;
+    if (messages[id]) return;
+    setLoadingId(id);
+    try {
+      const rows = await invoke<{ role: Role; content: string }[]>("chat_session", { id });
+      setMessages((prev) =>
+        prev[id]
+          ? prev
+          : {
+              ...prev,
+              [id]: (Array.isArray(rows) ? rows : []).map((r) => ({
+                id: newId(),
+                role: r.role === "assistant" ? "assistant" : "user",
+                content: typeof r.content === "string" ? r.content : "",
+              })),
+            },
+      );
+    } catch {
+      setMessages((prev) => (prev[id] ? prev : { ...prev, [id]: [] }));
+    } finally {
+      setLoadingId((current) => (current === id ? null : current));
+    }
+  };
+
+  const deleteSession = async (id: string) => {
+    try {
+      await invoke("chat_delete_session", { id });
+    } catch {
+      /* delete locally even if the backend call fails */
+    }
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    setMessages((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (activeId === id) {
+      setActiveId(null);
+      setDraft("");
+    }
+    if (streamingId === id) {
+      streamRef.current = null;
+      setStreamingId(null);
+      invoke("chat_cancel", { sessionId: id }).catch(() => {});
+    }
+  };
+
+  const newChat = () => {
+    setActiveId(null);
+    setDraft("");
+    stickRef.current = true;
+    inputRef.current?.focus();
+  };
+
+  const saveKey = async () => {
+    const key = apiKey.trim();
+    if (saving) return;
+    if (!key && keyReady !== true) return;
+    setSaving(true);
+    setSetupError(null);
+    try {
+      if (key) await invoke("ai_set_key", { key });
+      const nextBaseUrl = baseUrl.trim() || DEFAULT_BASE_URL;
+      const nextModel = model.trim() || DEFAULT_MODEL;
+      await saveChatSetting(BASE_URL_KEY, nextBaseUrl);
+      await saveChatSetting(MODEL_KEY, nextModel);
+      setBaseUrl(nextBaseUrl);
+      setModel(nextModel);
+      setKeyReady(true);
+      setShowSetup(false);
+      setApiKey("");
+      inputRef.current?.focus();
+    } catch (e) {
+      setSetupError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setupVisible = keyReady === false || showSetup;
+
+  return (
+    <div className="chat">
+      <div className="chat-titlebar" data-tauri-drag-region>
+        <span className="chat-title-text" data-tauri-drag-region>
+          AI Chat
+        </span>
+        <WindowControls />
+      </div>
+
+      {setupVisible ? (
+        <div className="chat-setup">
+          <div className="chat-setup-title">Connect a model</div>
+          <label className="chat-field">
+            <span>Base URL</span>
+            <input
+              value={baseUrl}
+              spellCheck={false}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={DEFAULT_BASE_URL}
+            />
+          </label>
+          <label className="chat-field">
+            <span>Model</span>
+            <input
+              value={model}
+              spellCheck={false}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={DEFAULT_MODEL}
+            />
+          </label>
+          <label className="chat-field">
+            <span>API key</span>
+            <input
+              type="password"
+              value={apiKey}
+              spellCheck={false}
+              onChange={(e) => setApiKey(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveKey();
+              }}
+            />
+          </label>
+          {setupError && <div className="chat-error">{setupError}</div>}
+          <div className="chat-setup-actions">
+            {keyReady === true && (
+              <button className="chat-ghost" onClick={() => setShowSetup(false)}>
+                Cancel
+              </button>
+            )}
+            <button
+              className="chat-primary"
+              onClick={saveKey}
+              disabled={saving || (!apiKey.trim() && keyReady !== true)}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="chat-body">
+          <aside className="chat-sidebar">
+            <div className="chat-label">Chats</div>
+            <ul className="chat-sessions">
+              {sessions.map((s) => (
+                <li key={s.id} className={s.id === activeId ? "active" : ""}>
+                  <button className="chat-session" onClick={() => openSession(s.id)}>
+                    <span className="chat-session-title">
+                      {s.id === streamingId && <span className="chat-live" />}
+                      {s.title?.trim() || "Untitled"}
+                    </span>
+                    <span className="chat-session-sub">{s.lastMessage}</span>
+                  </button>
+                  <button className="chat-session-del" aria-label="Delete" onClick={() => deleteSession(s.id)}>
+                    <Trash2 size={11} />
+                  </button>
+                </li>
+              ))}
+              {sessions.length === 0 && <li className="chat-muted">No chats</li>}
+            </ul>
+          </aside>
+
+          <main className="chat-main">
+            <div className="chat-header">
+              <div className="chat-heading">{title}</div>
+              <div className="chat-header-actions">
+                <button className="chat-icon" aria-label="API key" title="API key" onClick={() => setShowSetup(true)}>
+                  <KeyRound size={13} />
+                </button>
+                <button className="chat-icon labeled" onClick={newChat}>
+                  <Plus size={13} /> New chat
+                </button>
+              </div>
+            </div>
+
+            <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+              {!activeId && <div className="chat-empty">Start a conversation</div>}
+              {loadingId !== null && loadingId === activeId && <div className="chat-empty">Loading…</div>}
+              {activeMessages.map((m, index) => {
+                const streamingBubble =
+                  streamingId !== null && streamingId === activeId && index === activeMessages.length - 1 && m.role === "assistant";
+                return (
+                  <div key={m.id} className={`chat-msg ${m.role}`}>
+                    {m.content && <div className="chat-bubble">{m.content}</div>}
+                    {streamingBubble && !m.content && (
+                      <div className="chat-bubble typing">
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                    )}
+                    {m.error && (
+                      <div className="chat-error-row">
+                        <span className="chat-error">{m.error}</span>
+                        <button
+                          className="chat-ghost small"
+                          onClick={() => retry(m.id)}
+                          disabled={busy || m.role !== "assistant"}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="chat-composer">
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={draft}
+                placeholder="Message"
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              {busy ? (
+                <button className="chat-send stop" aria-label="Stop" onClick={cancel}>
+                  <Square size={13} />
+                </button>
+              ) : (
+                <button
+                  className="chat-send"
+                  aria-label="Send"
+                  onClick={send}
+                  disabled={!draft.trim() || (loadingId !== null && loadingId === activeId)}
+                >
+                  <Send size={14} />
+                </button>
+              )}
+            </div>
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root") as HTMLElement).render(
+  <StrictMode>
+    <ChatWindow />
+  </StrictMode>,
+);

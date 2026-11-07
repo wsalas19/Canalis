@@ -85,6 +85,18 @@ With **All Monitors** and more than one display, the **Per-Monitor Behavior** to
 | `nectar-weather-block-enabled` | `"true"` / `"false"` | `"false"` | Show the weather dashboard panel in the notch (hourly + 3-day detail). |
 | `nectar-temp-unit` | `"celsius"` / `"fahrenheit"` | `"celsius"` | Temperature display unit. |
 
+### Assistant
+
+Opt-in AI chat. The notch shows a satellite panel (latest reply + recent sessions); full conversations live in the chat window. Turn it on in Settings › Notch › Assistant.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `nectar-assistant-enabled` | `"true"` / `"false"` | `"false"` | Show the assistant satellite panel in the notch and include it in the panel scroll order. Opt-in: the AI integration stays off until this is `"true"`. |
+| `nectar-ai-base-url` | string | `"https://api.openai.com/v1"` | OpenAI-compatible API endpoint used by the chat window. Empty string falls back to the default. |
+| `nectar-ai-model` | string | `"gpt-4o-mini"` | Model id sent with every chat request (`DEFAULT_AI_MODEL` in `src/settings/useSettings.ts`). Empty string falls back to the default. |
+
+The API key is **not** a setting: it is stored in Windows Credential Manager under the service name `Canalis AI` and is only written by the `ai_set_key` command.
+
 ### Modules
 
 | Key | Type | Default | Description |

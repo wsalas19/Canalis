@@ -20,6 +20,7 @@ mod connections;
 mod audio_devices;
 mod i18n;
 mod shelf;
+mod ai;
 
 use tauri::Manager;
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -180,6 +181,7 @@ fn main() {
             open_settings_tab,
             take_pending_settings_tab,
             open_calendar_window,
+            open_chat_window,
             open_tray_window,
             open_tray_at_cursor,
             open_tray_from_button,
@@ -300,7 +302,15 @@ fn main() {
             calendar_sync::caldav_get_cache,
             ics::ics_add_link,
             ics::ics_remove_link,
-            ics::ics_detect
+            ics::ics_detect,
+            ai::ai_key_status,
+            ai::ai_set_key,
+            ai::ai_clear_key,
+            ai::chat_send,
+            ai::chat_cancel,
+            ai::chat_sessions,
+            ai::chat_session,
+            ai::chat_delete_session
         ])
         .setup(|app| {
             init_taskbar_marker(app.handle());

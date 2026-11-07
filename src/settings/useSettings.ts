@@ -95,6 +95,11 @@ function readBool(val: string | null): boolean {
   return val === "true";
 }
 
+// The chat window falls back to these when its settings are empty; keep them in
+// sync with Chat.tsx.
+export const DEFAULT_AI_BASE_URL = "https://api.openai.com/v1";
+export const DEFAULT_AI_MODEL = "gpt-4o-mini";
+
 function parseDrives(val: string | null): string[] {
   try {
     const parsed = JSON.parse(val ?? "[]");
@@ -110,6 +115,15 @@ export function useSettings() {
   const [weatherEnabled, setWeatherEnabled] = useState(true);
   const [weatherBlockEnabled, setWeatherBlockEnabled] = useState(
     () => localStorage.getItem("nectar-weather-block-enabled") === "true"
+  );
+  const [assistantEnabled, setAssistantEnabled] = useState(
+    () => localStorage.getItem("nectar-assistant-enabled") === "true"
+  );
+  const [aiBaseUrl, setAiBaseUrl] = useState(
+    () => localStorage.getItem("nectar-ai-base-url") || DEFAULT_AI_BASE_URL
+  );
+  const [aiModel, setAiModel] = useState(
+    () => localStorage.getItem("nectar-ai-model") || DEFAULT_AI_MODEL
   );
   const [calendarEnabled, setCalendarEnabled] = useState(true);
   const [timerEnabled, setTimerEnabled] = useState(true);
@@ -303,6 +317,9 @@ export function useSettings() {
 
       apply(getVal("nectar-weather-enabled"), setWeatherEnabled, readBool);
       apply(getVal("nectar-weather-block-enabled"), setWeatherBlockEnabled, readBool);
+      apply(getVal("nectar-assistant-enabled"), setAssistantEnabled, readBool);
+      apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
+      apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
       apply(getVal("nectar-calendar-enabled"), setCalendarEnabled, readBool);
       apply(getVal("nectar-timer-enabled") ?? getVal("nectar-calendar-enabled"), setTimerEnabled, readBool);
       apply(getVal("nectar-timer-sound-enabled"), setTimerSoundEnabled, readBool);
@@ -457,6 +474,9 @@ export function useSettings() {
     "nectar-dock-mixed-reorder": setDockMixedReorder,
     "nectar-weather-enabled": setWeatherEnabled,
     "nectar-weather-block-enabled": setWeatherBlockEnabled,
+    "nectar-assistant-enabled": setAssistantEnabled,
+    "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
+    "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
     "nectar-calendar-enabled": setCalendarEnabled,
     "nectar-timer-enabled": setTimerEnabled,
     "nectar-timer-sound-enabled": setTimerSoundEnabled,
@@ -639,6 +659,25 @@ export function useSettings() {
     const next = !weatherBlockEnabled;
     setWeatherBlockEnabled(next);
     saveSetting("nectar-weather-block-enabled", String(next));
+  };
+
+  const toggleAssistant = () => {
+    const next = !assistantEnabled;
+    setAssistantEnabled(next);
+    saveSetting("nectar-assistant-enabled", String(next));
+  };
+
+  // 200 chars covers every realistic base URL; the model id is shorter.
+  const handleAiBaseUrlChange = (value: string) => {
+    const next = value.slice(0, 200);
+    setAiBaseUrl(next);
+    saveSetting("nectar-ai-base-url", next);
+  };
+
+  const handleAiModelChange = (value: string) => {
+    const next = value.slice(0, 120);
+    setAiModel(next);
+    saveSetting("nectar-ai-model", next);
   };
 
   const toggleCalendar = () => {
@@ -1248,6 +1287,14 @@ export function useSettings() {
     setShowCityDropdown,
     selectCity,
     handleCityClear,
+
+    // Assistant
+    assistantEnabled,
+    toggleAssistant,
+    aiBaseUrl,
+    handleAiBaseUrlChange,
+    aiModel,
+    handleAiModelChange,
 
     // Widgets
     statusWidgets,
