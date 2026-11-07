@@ -257,6 +257,8 @@ function SettingsApp() {
               handleCityClear={settings.handleCityClear}
               assistantEnabled={settings.assistantEnabled}
               toggleAssistant={settings.toggleAssistant}
+              aiToolsEnabled={settings.aiToolsEnabled}
+              toggleAiTools={settings.toggleAiTools}
               aiBaseUrl={settings.aiBaseUrl}
               handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
               aiModel={settings.aiModel}

@@ -365,6 +365,19 @@ button {
   max-width: 78%;
 }
 
+.chat-tool-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 78%;
+  margin: 2px 0 6px 2px;
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .chat-error {
   min-width: 0;
   font-size: var(--text-caption-strong);

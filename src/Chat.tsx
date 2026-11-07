@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { KeyRound, Plus, Send, Square, Trash2 } from "lucide-react";
 import { WindowControls } from "./components/WindowControls";
 import { useSettingsSync } from "./hooks/useSettingsSync";
+import { useT } from "./i18n";
 import { initTheme } from "./theme";
 import "./typography.css";
 import "./Chat.css";
@@ -44,8 +45,15 @@ interface ErrorEvent {
   message: string;
 }
 
+interface ToolEvent {
+  sessionId: string;
+  name: string;
+  status: "running" | "done" | "error";
+}
+
 const BASE_URL_KEY = "nectar-ai-base-url";
 const MODEL_KEY = "nectar-ai-model";
+const TOOLS_KEY = "nectar-ai-tools-enabled";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_MODEL = "gpt-4o-mini";
 const MAX_INPUT_HEIGHT = 160;
@@ -88,6 +96,7 @@ function toChatMessages(list: Message[]): { role: Role; content: string }[] {
 }
 
 function ChatWindow() {
+  const t = useT();
   const [keyReady, setKeyReady] = useState<boolean | null>(null);
   const [showSetup, setShowSetup] = useState(false);
   const [baseUrl, setBaseUrl] = useState(() => readStored(BASE_URL_KEY, DEFAULT_BASE_URL));
@@ -102,6 +111,10 @@ function ChatWindow() {
   const [draft, setDraft] = useState("");
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [toolsEnabled, setToolsEnabled] = useState(
+    () => localStorage.getItem(TOOLS_KEY) === "true",
+  );
+  const [toolStatus, setToolStatus] = useState<ToolEvent | null>(null);
 
   const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -119,6 +132,8 @@ function ChatWindow() {
         const modelId = settings?.[MODEL_KEY];
         if (typeof url === "string" && url.trim()) setBaseUrl(url);
         if (typeof modelId === "string" && modelId.trim()) setModel(modelId);
+        const tools = settings?.[TOOLS_KEY];
+        if (tools === true || tools === "true") setToolsEnabled(true);
       })
       .catch(() => {});
   }, []);
@@ -130,6 +145,7 @@ function ChatWindow() {
     [MODEL_KEY]: (value) => {
       if (typeof value === "string") setModel(value);
     },
+    [TOOLS_KEY]: (value) => setToolsEnabled(value === true || value === "true"),
   });
 
   useEffect(() => {
@@ -173,11 +189,17 @@ function ChatWindow() {
           };
         });
       }),
+      listen<ToolEvent>("chat-tool", ({ payload }) => {
+        const stream = streamRef.current;
+        if (!stream || stream.sessionId !== payload.sessionId) return;
+        setToolStatus(payload);
+      }),
       listen<DoneEvent>("chat-done", ({ payload }) => {
         const stream = streamRef.current;
         const messageId = stream && stream.sessionId === payload.sessionId ? stream.messageId : null;
         streamRef.current = null;
         setStreamingId(null);
+        setToolStatus(null);
         if (messageId) {
           const payloadText =
             typeof payload.text === "string" && payload.text
@@ -207,6 +229,7 @@ function ChatWindow() {
         if (!stream || stream.sessionId !== payload.sessionId) return;
         streamRef.current = null;
         setStreamingId(null);
+        setToolStatus(null);
         setMessages((prev) => {
           const list = prev[payload.sessionId];
           if (!list) return prev;
@@ -266,6 +289,7 @@ function ChatWindow() {
     }));
     streamRef.current = { sessionId, messageId };
     setStreamingId(sessionId);
+    setToolStatus(null);
     stickRef.current = true;
     try {
       await invoke("chat_send", {
@@ -273,6 +297,7 @@ function ChatWindow() {
           sessionId,
           model: model.trim() || DEFAULT_MODEL,
           baseUrl: baseUrl.trim() || DEFAULT_BASE_URL,
+          enableTools: toolsEnabled,
           messages: history,
         },
       });
@@ -280,6 +305,7 @@ function ChatWindow() {
       if (streamRef.current?.messageId !== messageId) return;
       streamRef.current = null;
       setStreamingId(null);
+      setToolStatus(null);
       const message = String(e);
       setMessages((prev) => ({
         ...prev,
@@ -321,6 +347,7 @@ function ChatWindow() {
     if (!sessionId) return;
     streamRef.current = null;
     setStreamingId(null);
+    setToolStatus(null);
     invoke("chat_cancel", { sessionId }).catch(() => {});
   };
 
@@ -531,6 +558,11 @@ function ChatWindow() {
                         <span />
                         <span />
                         <span />
+                      </div>
+                    )}
+                    {streamingBubble && toolStatus && (
+                      <div className="chat-tool-status">
+                        {toolStatus.name} · {t(toolStatus.status === "done" ? "assistant.tool.used" : toolStatus.status === "running" ? "assistant.tool.running" : "assistant.tool.error")}
                       </div>
                     )}
                     {m.error && (

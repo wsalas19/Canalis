@@ -19,6 +19,7 @@ import {
   BellRing,
   Globe,
   Volume2,
+  Wrench,
 } from "lucide-react";
 import { DEFAULT_PANEL_ORDER, type CcLayout, type PanelId } from "../panelOrder";
 import { ControlCenterConfig } from "../components/ControlCenterConfig";
@@ -107,6 +108,8 @@ interface NotchTabProps {
   handleCityClear: () => void;
   assistantEnabled: boolean;
   toggleAssistant: () => void;
+  aiToolsEnabled: boolean;
+  toggleAiTools: () => void;
   aiBaseUrl: string;
   handleAiBaseUrlChange: (value: string) => void;
   aiModel: string;
@@ -188,6 +191,8 @@ export function NotchTab({
   handleCityClear,
   assistantEnabled,
   toggleAssistant,
+  aiToolsEnabled,
+  toggleAiTools,
   aiBaseUrl,
   handleAiBaseUrlChange,
   aiModel,
@@ -454,7 +459,7 @@ export function NotchTab({
               </div>
             </SettingRow>
 
-            <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")} divider={false}>
+            <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")} divider={aiToolsEnabled}>
               <div className="font-input-row assistant-field-row">
                 <input
                   type="text"
@@ -464,6 +469,13 @@ export function NotchTab({
                   onChange={(e) => handleAiModelChange(e.target.value)}
                 />
               </div>
+            </SettingRow>
+
+            <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={false}>
+              <label className="toggle-switch">
+                <input type="checkbox" checked={aiToolsEnabled} onChange={toggleAiTools} />
+                <span className="slider"></span>
+              </label>
             </SettingRow>
           </>
         )}

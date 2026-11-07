@@ -119,6 +119,9 @@ export function useSettings() {
   const [assistantEnabled, setAssistantEnabled] = useState(
     () => localStorage.getItem("nectar-assistant-enabled") === "true"
   );
+  const [aiToolsEnabled, setAiToolsEnabled] = useState(
+    () => localStorage.getItem("nectar-ai-tools-enabled") === "true"
+  );
   const [aiBaseUrl, setAiBaseUrl] = useState(
     () => localStorage.getItem("nectar-ai-base-url") || DEFAULT_AI_BASE_URL
   );
@@ -318,6 +321,7 @@ export function useSettings() {
       apply(getVal("nectar-weather-enabled"), setWeatherEnabled, readBool);
       apply(getVal("nectar-weather-block-enabled"), setWeatherBlockEnabled, readBool);
       apply(getVal("nectar-assistant-enabled"), setAssistantEnabled, readBool);
+      apply(getVal("nectar-ai-tools-enabled"), setAiToolsEnabled, readBool);
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
       apply(getVal("nectar-calendar-enabled"), setCalendarEnabled, readBool);
@@ -475,6 +479,7 @@ export function useSettings() {
     "nectar-weather-enabled": setWeatherEnabled,
     "nectar-weather-block-enabled": setWeatherBlockEnabled,
     "nectar-assistant-enabled": setAssistantEnabled,
+    "nectar-ai-tools-enabled": setAiToolsEnabled,
     "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
     "nectar-calendar-enabled": setCalendarEnabled,
@@ -665,6 +670,12 @@ export function useSettings() {
     const next = !assistantEnabled;
     setAssistantEnabled(next);
     saveSetting("nectar-assistant-enabled", String(next));
+  };
+
+  const toggleAiTools = () => {
+    const next = !aiToolsEnabled;
+    setAiToolsEnabled(next);
+    saveSetting("nectar-ai-tools-enabled", String(next));
   };
 
   // 200 chars covers every realistic base URL; the model id is shorter.
@@ -1291,6 +1302,8 @@ export function useSettings() {
     // Assistant
     assistantEnabled,
     toggleAssistant,
+    aiToolsEnabled,
+    toggleAiTools,
     aiBaseUrl,
     handleAiBaseUrlChange,
     aiModel,

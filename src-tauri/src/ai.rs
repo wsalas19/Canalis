@@ -99,6 +99,9 @@ pub struct ChatRequest {
     pub model: String,
     pub base_url: String,
     pub messages: Vec<ChatMessage>,
+    /// Opt-in read-only tool calling. Old clients omit it and never see tools.
+    #[serde(default)]
+    pub enable_tools: bool,
 }
 
 /// On-disk shape of one session. Deliberately snake_case: it is the file
@@ -144,6 +147,23 @@ struct DoneEvent {
 struct ErrorEvent {
     session_id: String,
     message: String,
+}
+
+/// Progress of one tool call, as `chat-tool`. Never carries arguments,
+/// results or secrets — only the tool's public name and a status.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolEvent {
+    session_id: String,
+    name: String,
+    status: String,
+}
+
+fn emit_tool(app: &AppHandle, session_id: &str, name: &str, status: &str) {
+    let _ = app.emit(
+        "chat-tool",
+        ToolEvent { session_id: session_id.to_string(), name: name.to_string(), status: status.to_string() },
+    );
 }
 
 // --------------------------------------------------------------- sessions
@@ -312,6 +332,225 @@ fn persist_assistant(app: &AppHandle, session_id: &str, message: ChatMessage) {
     save_store(path.as_deref(), &store);
 }
 
+// ------------------------------------------------------------------- tools
+
+/// Cap on the assistant-visible text produced by a tool, so a huge clipboard
+/// paste cannot blow up the context or the request payload.
+const TOOL_RESULT_CHARS: usize = 2000;
+
+const TINY_SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
+
+/// Read-only function tools offered to the model when `enableTools` is set.
+fn tools_json() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "calendar_summary",
+                "description": "Summarises the user's synced calendar events for the next 7 days.",
+                "parameters": TINY_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clipboard_text",
+                "description": "Returns the current clipboard text on Windows (empty string if there is none).",
+                "parameters": TINY_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "system_info",
+                "description": "Returns one compact line with the OS version, CPU usage and RAM usage.",
+                "parameters": TINY_SCHEMA,
+            },
+        },
+    ])
+}
+
+// These three stay read-only: no arguments are accepted and nothing is written.
+fn tool_calendar_summary(app: &AppHandle) -> String {
+    let Some(path) = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|p| p.join("calendar_cache.json"))
+    else {
+        return "No upcoming events.".to_string();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return "Calendar is not synced yet; no upcoming events.".to_string();
+    };
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Event {
+        title: Option<String>,
+        all_day: Option<bool>,
+        start: Option<i64>,
+        end: Option<i64>,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        events: Vec<Event>,
+    }
+    #[derive(Deserialize)]
+    struct Cache {
+        sources: HashMap<String, Snapshot>,
+    }
+    let Ok(cache) = serde_json::from_str::<Cache>(&raw) else {
+        return "Calendar cache is unreadable; no upcoming events.".to_string();
+    };
+
+    let now = crate::utils::get_now_ms();
+    let horizon = now + 7 * 24 * 60 * 60 * 1000;
+    let mut events: Vec<(i64, bool, String)> = cache
+        .sources
+        .into_values()
+        .flat_map(|snapshot| snapshot.events)
+        .filter_map(|event| {
+            let start = event.start?;
+            let end = event.end.unwrap_or(start);
+            if end < now || start > horizon {
+                return None;
+            }
+            Some((start, event.all_day.unwrap_or(false), event.title.unwrap_or_else(|| "Untitled".to_string())))
+        })
+        .collect();
+    events.sort_by_key(|(start, _, _)| *start);
+    if events.is_empty() {
+        return "No upcoming events.".to_string();
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for (start, all_day, title) in events.into_iter().take(30) {
+        let time = if all_day {
+            "all day".to_string()
+        } else {
+            match chrono_via_timestamp_millis(start) {
+                Some(t) => t,
+                None => format!("ts {start}"),
+            }
+        };
+        lines.push(format!("{time} — {title}"));
+    }
+    format!("Next 7 days:\n{}", lines.join("\n"))
+}
+
+/// Local-time label for an epoch-millisecond timestamp, or None if out of range.
+fn chrono_via_timestamp_millis(ms: i64) -> Option<String> {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%a %d %H:%M").to_string())
+}
+
+/// Trim to `max` characters; None when there is nothing usable to report.
+fn trunc_chars(text: &str, max: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= max {
+        return Some(trimmed.to_string());
+    }
+    Some(format!("{}…", trimmed.chars().take(max).collect::<String>()))
+}
+
+fn tool_clipboard_text() -> String {
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return "Clipboard is not available.".to_string();
+        }
+        let read = |handle: HANDLE| -> String {
+            let hglobal = HGLOBAL(handle.0.cast());
+            if hglobal.is_invalid() {
+                return String::new();
+            }
+            let ptr = GlobalLock(hglobal) as *const u16;
+            if ptr.is_null() {
+                return String::new();
+            }
+            let mut chars = Vec::new();
+            let mut index = 0usize;
+            while chars.len() <= TOOL_RESULT_CHARS {
+                let code = *ptr.add(index);
+                if code == 0 {
+                    break;
+                }
+                chars.push(code);
+                index += 1;
+            }
+            let _ = GlobalUnlock(hglobal);
+            String::from_utf16_lossy(&chars)
+        };
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).map(read).unwrap_or_default();
+        let _ = CloseClipboard();
+        match trunc_chars(&text, TOOL_RESULT_CHARS) {
+            Some(trimmed) => trimmed,
+            None => "Clipboard is empty or holds no text.".to_string(),
+        }
+    }
+}
+
+/// Friendly Windows release tag, e.g. "Windows 23H2", from the registry.
+fn os_line() -> String {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 128];
+    let mut bytes = (buf.len() as u32) * 2;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            windows::core::w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+            windows::core::w!("DisplayVersion"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    let version = if result.is_ok() {
+        let len = (bytes as usize / 2).min(buf.len()).saturating_sub(1);
+        String::from_utf16_lossy(&buf[..len])
+    } else {
+        String::new()
+    };
+    if version.is_empty() {
+        "Windows".to_string()
+    } else {
+        format!("Windows {version}")
+    }
+}
+
+fn tool_system_info() -> String {
+    let cpu = crate::commands::get_cpu_usage().unwrap_or(0);
+    let ram = crate::commands::get_ram_usage().unwrap_or(-1.0);
+    let os = os_line();
+    if ram < 0.0 {
+        format!("OS: {os}; CPU: {cpu}%; RAM: unavailable")
+    } else {
+        format!("OS: {os}; CPU: {cpu}%; RAM: {}% in use", ram as i32)
+    }
+}
+
+/// Runs one tool. Every failure becomes a model-visible string, never an
+/// emitted `chat-error`, and the result is never logged (it may hold secrets).
+fn execute_tool(app: &AppHandle, name: &str) -> String {
+    match name {
+        "calendar_summary" => tool_calendar_summary(app),
+        "clipboard_text" => tool_clipboard_text(),
+        "system_info" => tool_system_info(),
+        other => format!("Unknown tool: {other}"),
+    }
+}
+
 // ------------------------------------------------------------- streaming
 
 type ChatTasks = Mutex<HashMap<String, (u64, tauri::async_runtime::JoinHandle<()>)>>;
@@ -401,9 +640,18 @@ fn status_error(status: reqwest::StatusCode, body: &str) -> String {
 }
 
 enum Payload {
-    Delta { text: String, model: Option<String> },
+    Delta { text: String, model: Option<String>, tool_calls: Vec<DeltaTool> },
     Error(String),
     Ignore,
+}
+
+/// One streamed tool-call fragment. Providers send the call in pieces:
+/// `index` orders the fragments, `id` and the name come once, arguments grow.
+struct DeltaTool {
+    index: usize,
+    id: String,
+    name: String,
+    args: String,
 }
 
 // Unknown fields are fine: everything is read from a generic Value, so a
@@ -424,25 +672,68 @@ fn parse_payload(json: &str) -> Payload {
     }
     let model = value.get("model").and_then(|m| m.as_str()).map(str::to_string);
     let choice = value.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first());
-    let text = choice
-        .and_then(|c| c.get("delta"))
-        .and_then(|d| d.get("content"))
+    // Streaming chunks carry `delta`; a server that ignored `stream: true`
+    // answers with a complete `message`. Both may hold tool calls.
+    let part = choice.and_then(|c| c.get("delta").or_else(|| c.get("message")));
+    let text = part
+        .and_then(|p| p.get("content"))
         .and_then(|t| t.as_str())
-        .or_else(|| {
-            choice
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(|t| t.as_str())
-        });
-    match text {
-        Some(text) => Payload::Delta { text: text.to_string(), model },
-        None => Payload::Delta { text: String::new(), model },
-    }
+        .unwrap_or("");
+    let tool_calls = part
+        .and_then(|p| p.get("tool_calls"))
+        .and_then(|t| t.as_array())
+        .map(|calls| {
+            calls
+                .iter()
+                .enumerate()
+                .map(|(i, call)| {
+                    let function = call.get("function");
+                    DeltaTool {
+                        index: call.get("index").and_then(|v| v.as_u64()).unwrap_or(i as u64) as usize,
+                        id: call.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        name: function.and_then(|f| f.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        args: function
+                            .and_then(|f| f.get("arguments"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Payload::Delta { text: text.to_string(), model, tool_calls }
+}
+
+/// One complete tool call requested by the model.
+#[derive(Clone)]
+struct ToolCallSpec {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// A tool call is only executed when the model named a real tool and gave it
+/// an id, so half-delivered fragments are dropped instead of run.
+fn finalize_tool_calls(partials: &mut HashMap<usize, (String, String, String)>) -> Vec<ToolCallSpec> {
+    let mut keys: Vec<usize> = partials.keys().copied().collect();
+    keys.sort_unstable();
+    keys.iter()
+        .filter_map(|index| {
+            let (id, name, args) = partials.remove(index)?;
+            if id.is_empty() || name.is_empty() {
+                return None;
+            }
+            let arguments = if args.trim().is_empty() { "{}".to_string() } else { args };
+            Some(ToolCallSpec { id, name, arguments })
+        })
+        .collect()
 }
 
 struct Finished {
     content: String,
     model: String,
+    tool_calls: Vec<ToolCallSpec>,
 }
 
 /// Every failure path is scrubbed before it leaves this module: the request
@@ -452,36 +743,33 @@ async fn run_chat(app: &AppHandle, request: &ChatRequest) -> Result<Finished, St
     run_chat_with_key(app, request, &key).await.map_err(|e| scrub(&e, &key))
 }
 
-async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) -> Result<Finished, String> {
-    let endpoint = endpoint_for(&request.base_url)?;
-    let model = request.model.trim().to_string();
-    if model.is_empty() {
-        return Err("Choose a model first.".to_string());
-    }
-    if request.messages.is_empty() {
-        return Err("There is nothing to send.".to_string());
-    }
-
-    persist_user_turn(app, request);
-
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Couldn't start the HTTP client: {e}"))?;
-
-    let body = serde_json::json!({
+/// Streams one completions round. Tool-call fragments are stitched together
+/// here; the caller decides what to do with them.
+async fn stream_call(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    endpoint: &str,
+    key: &str,
+    model: String,
+    session_id: &str,
+    messages: Vec<serde_json::Value>,
+    tools: Option<serde_json::Value>,
+) -> Result<Finished, String> {
+    let mut body = serde_json::json!({
         "model": model,
         "stream": true,
-        "messages": request.messages,
-    })
-    .to_string();
+        "messages": messages,
+    });
+    if let Some(tools) = tools {
+        body["tools"] = tools;
+    }
 
     let response = client
-        .post(&endpoint)
+        .post(endpoint)
         .header("Authorization", format!("Bearer {key}"))
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream")
-        .body(body)
+        .body(body.to_string())
         .send()
         .await
         .map_err(|e| request_error(&e))?;
@@ -498,6 +786,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
     let mut pending = String::new();
     let mut content = String::new();
     let mut model_used = model.clone();
+    let mut partials: HashMap<usize, (String, String, String)> = HashMap::new();
     let mut last_flush = Instant::now();
     let mut last_byte = Instant::now();
     let mut saw_done = false;
@@ -507,7 +796,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         // arrive, whatever is buffered still gets flushed.
         match tokio::time::timeout(Duration::from_millis(FLUSH_MS), stream.next()).await {
             Err(_) => {
-                flush(app, &request.session_id, &mut pending);
+                flush(app, session_id, &mut pending);
                 last_flush = Instant::now();
                 if last_byte.elapsed() > IDLE_TIMEOUT {
                     return Err("The server stopped responding.".to_string());
@@ -535,9 +824,21 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
                         continue;
                     }
                     match parse_payload(data) {
-                        Payload::Delta { text, model } => {
+                        Payload::Delta { text, model, tool_calls } => {
                             if let Some(model) = model {
                                 model_used = model;
+                            }
+                            for tool in tool_calls {
+                                let entry = partials
+                                    .entry(tool.index)
+                                    .or_insert_with(|| (String::new(), String::new(), String::new()));
+                                if (entry.0).is_empty() && !tool.id.is_empty() {
+                                    entry.0 = tool.id;
+                                }
+                                if (entry.1).is_empty() && !tool.name.is_empty() {
+                                    entry.1 = tool.name;
+                                }
+                                entry.2.push_str(&tool.args);
                             }
                             if text.is_empty() {
                                 continue;
@@ -545,7 +846,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
                             content.push_str(&text);
                             pending.push_str(&text);
                             if pending.chars().count() >= FLUSH_CHARS {
-                                flush(app, &request.session_id, &mut pending);
+                                flush(app, session_id, &mut pending);
                                 last_flush = Instant::now();
                             }
                         }
@@ -554,7 +855,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
                     }
                 }
                 if !pending.is_empty() && last_flush.elapsed() >= Duration::from_millis(FLUSH_MS) {
-                    flush(app, &request.session_id, &mut pending);
+                    flush(app, session_id, &mut pending);
                     last_flush = Instant::now();
                 }
             }
@@ -568,29 +869,53 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         if let Some(data) = tail.strip_prefix("data:") {
             let data = data.trim();
             if !data.is_empty() {
-                if let Payload::Delta { text, .. } = parse_payload(data) {
-                    content.push_str(&text);
-                    pending.push_str(&text);
+                if let Payload::Delta { text, tool_calls, .. } = parse_payload(data) {
+                    for tool in tool_calls {
+                        let entry = partials
+                            .entry(tool.index)
+                            .or_insert_with(|| (String::new(), String::new(), String::new()));
+                        if (entry.0).is_empty() && !tool.id.is_empty() {
+                            entry.0 = tool.id;
+                        }
+                        if (entry.1).is_empty() && !tool.name.is_empty() {
+                            entry.1 = tool.name;
+                        }
+                        entry.2.push_str(&tool.args);
+                    }
+                    if !text.is_empty() {
+                        content.push_str(&text);
+                        pending.push_str(&text);
+                    }
                 }
             }
         }
     }
-    flush(app, &request.session_id, &mut pending);
+    flush(app, session_id, &mut pending);
 
     // Some compatible servers ignore `stream: true` and answer with one JSON
     // document. Fall back to it rather than ending with an empty reply.
-    if content.is_empty() {
+    if content.is_empty() && partials.is_empty() {
         let fallback = String::from_utf8_lossy(&raw);
         let fallback = fallback.trim();
         if !fallback.is_empty() && !fallback.starts_with("data:") {
             match parse_payload(fallback) {
-                Payload::Delta { text, model } => {
+                Payload::Delta { text, model, tool_calls } => {
                     if let Some(model) = model {
                         model_used = model;
                     }
+                    for tool in tool_calls {
+                        if !tool.id.is_empty() && !tool.name.is_empty() {
+                            let arguments = if tool.args.trim().is_empty() {
+                                "{}".to_string()
+                            } else {
+                                tool.args.clone()
+                            };
+                            partials.insert(tool.index, (tool.id, tool.name, arguments));
+                        }
+                    }
                     if !text.is_empty() {
                         content = text;
-                        emit_chunk(app, &request.session_id, &content);
+                        emit_chunk(app, session_id, &content);
                     }
                 }
                 Payload::Error(message) => return Err(message),
@@ -599,11 +924,96 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         }
     }
 
-    if content.is_empty() && !saw_done {
+    let tool_calls = finalize_tool_calls(&mut partials);
+    if tool_calls.is_empty() && content.is_empty() && !saw_done {
         return Err("The provider returned an empty reply.".to_string());
     }
 
-    Ok(Finished { content, model: model_used })
+    Ok(Finished { content, model: model_used, tool_calls })
+}
+
+async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) -> Result<Finished, String> {
+    let endpoint = endpoint_for(&request.base_url)?;
+    let model = request.model.trim().to_string();
+    if model.is_empty() {
+        return Err("Choose a model first.".to_string());
+    }
+    if request.messages.is_empty() {
+        return Err("There is nothing to send.".to_string());
+    }
+
+    persist_user_turn(app, request);
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Couldn't start the HTTP client: {e}"))?;
+
+    let as_values = |source: &[ChatMessage]| -> Vec<serde_json::Value> {
+        source
+            .iter()
+            .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
+            .collect()
+    };
+
+    // No tools requested: exactly one round, byte-for-byte the old behaviour.
+    if !request.enable_tools {
+        let messages = as_values(&request.messages);
+        return stream_call(app, &client, &endpoint, key, model, &request.session_id, messages, None).await;
+    }
+
+    // Tool round-trip. At most two rounds where the model may call tools;
+    // after that the `tools` field is stripped so the next round must answer
+    // in plain text. Network errors still surface as `chat-error`, but tool
+    // failures never do — they become result strings the model can read.
+    let mut messages = as_values(&request.messages);
+    let session_id = request.session_id.clone();
+    let mut tools = Some(tools_json());
+    let mut rounds = 0;
+    loop {
+        let outcome = stream_call(app, &client, &endpoint, key, model.clone(), &session_id, messages.clone(), tools.clone()).await?;
+        if outcome.tool_calls.is_empty() || tools.is_none() {
+            return Ok(outcome);
+        }
+        rounds += 1;
+
+        let assistant_tool_calls: Vec<serde_json::Value> = outcome
+            .tool_calls
+            .iter()
+            .map(|tc| {
+                serde_json::json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": { "name": tc.name, "arguments": tc.arguments },
+                })
+            })
+            .collect();
+        messages.push(serde_json::json!({
+            "role": "assistant",
+            "content": outcome.content,
+            "tool_calls": assistant_tool_calls,
+        }));
+
+        for tc in &outcome.tool_calls {
+            let (result, failed) = match tc.name.as_str() {
+                "calendar_summary" | "clipboard_text" | "system_info" => (execute_tool(app, &tc.name), false),
+                other => (format!("Unknown tool: {other}"), true),
+            };
+            emit_tool(app, &session_id, &tc.name, "running");
+            emit_tool(app, &session_id, &tc.name, if failed { "error" } else { "done" });
+            // Never logged, never mirrored anywhere else: the result may hold
+            // clipboard contents, i.e. secrets.
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": trunc_chars(&result, TOOL_RESULT_CHARS).unwrap_or_else(|| "Empty result.".to_string()),
+            }));
+        }
+
+        if rounds >= 2 {
+            tools = None;
+        }
+    }
 }
 
 #[tauri::command]
@@ -675,7 +1085,7 @@ mod tests {
     fn parses_delta_and_ignores_unknown_fields() {
         let line = r#"{"id":"x","object":"chat.completion.chunk","created":1,"model":"gpt-x","system_fingerprint":"z","choices":[{"index":0,"logprobs":null,"finish_reason":null,"delta":{"role":"assistant","content":"Hel"}}]}"#;
         match parse_payload(line) {
-            Payload::Delta { text, model } => {
+            Payload::Delta { text, model, .. } => {
                 assert_eq!(text, "Hel");
                 assert_eq!(model.as_deref(), Some("gpt-x"));
             }
@@ -773,6 +1183,38 @@ mod tests {
         assert!(!clean.contains(key));
         assert!(clean.contains("[redacted]"));
         assert_eq!(scrub("nothing to hide", ""), "nothing to hide");
+    }
+
+    #[test]
+    fn parses_streamed_tool_call_fragments() {
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"system_info","arguments":""}}]}}]}"#;
+        match parse_payload(first) {
+            Payload::Delta { text, tool_calls, .. } => {
+                assert!(text.is_empty());
+                assert_eq!(tool_calls.len(), 1);
+                assert_eq!(tool_calls[0].name, "system_info");
+            }
+            _ => panic!("expected a tool-call delta"),
+        }
+        let mut partials: HashMap<usize, (String, String, String)> =
+            HashMap::from([(0usize, ("call_1".into(), "system_info".into(), "{\"x\":1".into()))]);
+        let done = finalize_tool_calls(&mut partials);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].arguments, "{\"x\":1");
+        // A fragment without id or name is never executed.
+        partials.insert(1, (String::new(), "ghost".into(), "{}".into()));
+        let done = finalize_tool_calls(&mut partials);
+        assert_eq!(done.len(), 0);
+    }
+
+    #[test]
+    fn tool_request_defaults_to_off() {
+        let json = r#"{"sessionId":"s","model":"m","baseUrl":"https://x/v1","messages":[]}"#;
+        let request: ChatRequest = serde_json::from_str(json).unwrap();
+        assert!(!request.enable_tools);
+        let json = r#"{"sessionId":"s","model":"m","baseUrl":"https://x/v1","messages":[],"enableTools":true}"#;
+        let request: ChatRequest = serde_json::from_str(json).unwrap();
+        assert!(request.enable_tools);
     }
 
     #[test]
