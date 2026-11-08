@@ -514,15 +514,20 @@ fn trunc_chars(text: &str, max: usize) -> Option<String> {
     Some(format!("{}…", trimmed.chars().take(max).collect::<String>()))
 }
 
-fn tool_clipboard_text() -> String {
+/// Read the clipboard as UTF-16 text (dangerously large reads are capped).
+/// Empty string when the clipboard is unavailable or holds no text. Shared by
+/// the `clipboard_text` tool and the context injector.
+pub fn read_clipboard_text() -> String {
     use windows::Win32::Foundation::{HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     use windows::Win32::System::Ole::CF_UNICODETEXT;
 
+    const MAX_CHARS: usize = 64 * 1024;
+
     unsafe {
         if OpenClipboard(None).is_err() {
-            return "Clipboard is not available.".to_string();
+            return String::new();
         }
         let read = |handle: HANDLE| -> String {
             let hglobal = HGLOBAL(handle.0.cast());
@@ -535,7 +540,7 @@ fn tool_clipboard_text() -> String {
             }
             let mut chars = Vec::new();
             let mut index = 0usize;
-            while chars.len() <= TOOL_RESULT_CHARS {
+            while chars.len() <= MAX_CHARS {
                 let code = *ptr.add(index);
                 if code == 0 {
                     break;
@@ -548,11 +553,17 @@ fn tool_clipboard_text() -> String {
         };
         let text = GetClipboardData(CF_UNICODETEXT.0 as u32).map(read).unwrap_or_default();
         let _ = CloseClipboard();
-        match trunc_chars(&text, TOOL_RESULT_CHARS) {
-            Some(trimmed) => trimmed,
-            None => "Clipboard is empty or holds no text.".to_string(),
-        }
+        text
     }
+}
+
+fn tool_clipboard_text() -> String {
+    let text = read_clipboard_text();
+    if text.is_empty() {
+        return "Clipboard is empty or holds no text.".to_string();
+    }
+    trunc_chars(&text, TOOL_RESULT_CHARS)
+        .unwrap_or_else(|| "Clipboard is empty or holds no text.".to_string())
 }
 
 /// Friendly Windows release tag, e.g. "Windows 23H2", from the registry.
@@ -864,6 +875,62 @@ struct Finished {
     tool_calls: Vec<ToolCallSpec>,
 }
 
+/// How much clipboard text may be attached as context per request.
+const CONTEXT_CLIPBOARD_CHARS: usize = 1000;
+
+/// Compose the injected system content from the user's system prompt and the
+/// opt-in window/clipboard context. None when there is nothing to prepend.
+fn compose_system_content(
+    prompt: Option<String>,
+    inject: bool,
+    title: String,
+    clipboard: String,
+) -> Option<String> {
+    let mut out = String::new();
+    if let Some(prompt) = prompt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+        out.push_str(&prompt);
+    }
+    if inject {
+        let clipboard = trunc_chars(&clipboard, CONTEXT_CLIPBOARD_CHARS).unwrap_or_default();
+        if !title.is_empty() || !clipboard.is_empty() {
+            let mut context = String::new();
+            if !title.is_empty() {
+                context.push_str(&format!("Active window title: {title}\n"));
+            }
+            if !clipboard.is_empty() {
+                context.push_str(&format!("Clipboard text:\n{clipboard}"));
+            }
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str("Context (provided by Canalis):\n");
+            out.push_str(context.trim_end());
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// The system message prepended to each provider request, or None when no
+/// system prompt is set and context injection is off. Never persisted with the
+/// session: only the user's own messages are stored.
+fn system_context_message(app: &AppHandle) -> Option<ChatMessage> {
+    let prompt = crate::utils::get_setting_str(app, "nectar-ai-system-prompt");
+    let inject = crate::utils::get_setting_bool(app, "nectar-ai-inject-context");
+    if prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() && !inject {
+        return None;
+    }
+    let title = crate::commands::get_active_window_title().unwrap_or_default();
+    let clipboard = read_clipboard_text();
+    compose_system_content(prompt, inject, title, clipboard).map(|content| ChatMessage {
+        role: "system".to_string(),
+        content,
+    })
+}
+
 /// Every failure path is scrubbed before it leaves this module: the request
 /// carries the key, so no error string may contain it.
 async fn run_chat(app: &AppHandle, request: &ChatRequest) -> Result<Finished, String> {
@@ -1072,6 +1139,19 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
 
     persist_user_turn(app, request);
 
+    // Injected system/context message is read fresh from settings on every
+    // request and is never persisted with the session.
+    let system_message = system_context_message(app);
+    let effective: Vec<ChatMessage> = match system_message {
+        Some(system) => {
+            let mut messages = Vec::with_capacity(request.messages.len() + 1);
+            messages.push(system);
+            messages.extend(request.messages.iter().cloned());
+            messages
+        }
+        None => request.messages.clone(),
+    };
+
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
@@ -1086,7 +1166,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
 
     // No tools requested: exactly one round, byte-for-byte the old behaviour.
     if !request.enable_tools {
-        let messages = as_values(&request.messages);
+        let messages = as_values(&effective);
         return stream_call(app, &client, &endpoint, key, model, &request.session_id, messages, None).await;
     }
 
@@ -1094,7 +1174,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
     // after that the `tools` field is stripped so the next round must answer
     // in plain text. Network errors still surface as `chat-error`, but tool
     // failures never do — they become result strings the model can read.
-    let mut messages = as_values(&request.messages);
+    let mut messages = as_values(&effective);
     let session_id = request.session_id.clone();
     let mut tools = Some(tools_json());
     let mut rounds = 0;
@@ -1334,6 +1414,26 @@ mod tests {
         partials.insert(1, (String::new(), "ghost".into(), "{}".into()));
         let done = finalize_tool_calls(&mut partials);
         assert_eq!(done.len(), 0);
+    }
+
+    #[test]
+    fn system_content_composes_prompt_and_context() {
+        assert_eq!(compose_system_content(None, false, "w".into(), "c".into()), None);
+        assert_eq!(
+            compose_system_content(Some("  ".into()), true, String::new(), String::new()),
+            None
+        );
+        assert_eq!(
+            compose_system_content(Some("Be terse.".into()), false, String::new(), String::new()).as_deref(),
+            Some("Be terse.")
+        );
+        let with_context =
+            compose_system_content(Some("Be terse.".into()), true, "Editor".into(), "hello".into()).unwrap();
+        assert!(with_context.starts_with("Be terse.\n\nContext (provided by Canalis):\nActive window title: Editor\nClipboard text:\nhello"));
+        // Clipboard is trimmed to CONTEXT_CLIPBOARD_CHARS.
+        let long = "x".repeat(2000);
+        let composed = compose_system_content(None, true, String::new(), long).unwrap();
+        assert_eq!(composed.chars().count(), "Context (provided by Canalis):\nClipboard text:\n".len() + CONTEXT_CLIPBOARD_CHARS + 1);
     }
 
     #[test]

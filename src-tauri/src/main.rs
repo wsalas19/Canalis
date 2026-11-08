@@ -282,6 +282,7 @@ fn main() {
             set_dock_mode_for_window,
             set_notch_mode_for_window,
             get_cpu_usage,
+            commands::get_active_window_title,
             set_notch_visible,
             get_ram_usage,
             get_disk_space,

@@ -124,6 +124,12 @@ export function useSettings() {
   const [aiToolsEnabled, setAiToolsEnabled] = useState(
     () => localStorage.getItem("nectar-ai-tools-enabled") === "true"
   );
+  const [aiSystemPrompt, setAiSystemPrompt] = useState(
+    () => localStorage.getItem("nectar-ai-system-prompt") || ""
+  );
+  const [aiInjectContext, setAiInjectContext] = useState(
+    () => localStorage.getItem("nectar-ai-inject-context") === "true"
+  );
   const [aiBaseUrl, setAiBaseUrl] = useState(
     () => localStorage.getItem("nectar-ai-base-url") || DEFAULT_AI_BASE_URL
   );
@@ -331,6 +337,8 @@ export function useSettings() {
       apply(getVal("nectar-weather-block-enabled"), setWeatherBlockEnabled, readBool);
       apply(getVal("nectar-assistant-enabled"), setAssistantEnabled, readBool);
       apply(getVal("nectar-ai-tools-enabled"), setAiToolsEnabled, readBool);
+      apply(getVal("nectar-ai-system-prompt"), setAiSystemPrompt, (v) => v);
+      apply(getVal("nectar-ai-inject-context"), setAiInjectContext, readBool);
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
       // Migration for a missing nectar-ai-provider happens in the effect
@@ -539,6 +547,8 @@ export function useSettings() {
     "nectar-weather-block-enabled": setWeatherBlockEnabled,
     "nectar-assistant-enabled": setAssistantEnabled,
     "nectar-ai-tools-enabled": setAiToolsEnabled,
+    "nectar-ai-system-prompt": (v) => setAiSystemPrompt(v === null || v === undefined ? "" : String(v)),
+    "nectar-ai-inject-context": setAiInjectContext,
     "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-provider": (v) => setAiProvider(v === null || v === undefined ? "custom" : String(v)),
@@ -736,6 +746,18 @@ export function useSettings() {
     const next = !aiToolsEnabled;
     setAiToolsEnabled(next);
     saveSetting("nectar-ai-tools-enabled", String(next));
+  };
+
+  // The system prompt is sent with every assistant request.
+  const handleAiSystemPromptChange = (value: string) => {
+    setAiSystemPrompt(value);
+    saveSetting("nectar-ai-system-prompt", value);
+  };
+
+  const toggleAiInjectContext = () => {
+    const next = !aiInjectContext;
+    setAiInjectContext(next);
+    saveSetting("nectar-ai-inject-context", String(next));
   };
 
   // 200 chars covers every realistic base URL; the model id is shorter.
@@ -1385,6 +1407,10 @@ export function useSettings() {
     toggleAssistant,
     aiToolsEnabled,
     toggleAiTools,
+    aiSystemPrompt,
+    handleAiSystemPromptChange,
+    aiInjectContext,
+    toggleAiInjectContext,
     aiBaseUrl,
     handleAiBaseUrlChange,
     aiModel,

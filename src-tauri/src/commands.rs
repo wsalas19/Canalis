@@ -3796,6 +3796,25 @@ pub fn open_battery_saver_settings() {
 
 // --- System metrics for status widgets ---
 
+/// Title of the current foreground window, used to inject context into
+/// assistant requests. Empty string when nothing can be read.
+#[tauri::command]
+pub fn get_active_window_title() -> Result<String, String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return Ok(String::new());
+        }
+        let mut buf = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len == 0 {
+            return Ok(String::new());
+        }
+        Ok(String::from_utf16_lossy(&buf[..len as usize]).to_string())
+    }
+}
+
 #[tauri::command]
 pub fn get_cpu_usage() -> Result<u32, String> {
     use std::sync::atomic::{AtomicU64, Ordering};

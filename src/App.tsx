@@ -866,6 +866,115 @@ function AppNotch() {
     };
   }, [settingsAssistantEnabled]);
 
+  // Quick composer: type a query in the assistant panel and stream the reply
+  // in place, without opening the full chat window.
+  const [quickQuery, setQuickQuery] = useState("");
+  const [quickSessionId, setQuickSessionId] = useState<string | null>(null);
+  const [quickReply, setQuickReply] = useState("");
+  const [quickStatus, setQuickStatus] = useState<"idle" | "streaming" | "error">("idle");
+  const [quickKeyReady, setQuickKeyReady] = useState<boolean | null>(null);
+  const quickSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!settingsAssistantEnabled) return;
+    invoke<boolean>("ai_key_status")
+      .then((ready) => setQuickKeyReady(Boolean(ready)))
+      .catch(() => setQuickKeyReady(false));
+  }, [settingsAssistantEnabled]);
+
+  useEffect(() => {
+    if (!settingsAssistantEnabled) return;
+    const subs = [
+      listen<{ sessionId: string; delta: string }>("chat-chunk", ({ payload }) => {
+        if (payload.sessionId !== quickSessionRef.current) return;
+        setQuickReply((prev) => prev + payload.delta);
+      }),
+      listen<{ sessionId: string; text?: string; message?: string | { role?: string; content?: string } }>("chat-done", ({ payload }) => {
+        if (payload.sessionId !== quickSessionRef.current) return;
+        quickSessionRef.current = null;
+        setQuickSessionId(null);
+        setQuickStatus("idle");
+        const text =
+          typeof payload.text === "string" && payload.text
+            ? payload.text
+            : typeof payload.message === "string"
+              ? payload.message
+              : typeof payload.message?.content === "string"
+                ? payload.message.content
+                : "";
+        if (text) setQuickReply(text);
+      }),
+      listen<{ sessionId: string; message: string }>("chat-error", ({ payload }) => {
+        if (payload.sessionId !== quickSessionRef.current) return;
+        quickSessionRef.current = null;
+        setQuickSessionId(null);
+        setQuickStatus("error");
+        setQuickReply(payload.message || "Request failed");
+      }),
+    ];
+    return () => {
+      subs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [settingsAssistantEnabled]);
+
+  const sendQuickQuery = async () => {
+    const text = quickQuery.trim();
+    const inFlight = quickSessionId !== null || quickSessionRef.current !== null;
+    if (!text || inFlight || quickStatus === "streaming") return;
+
+    const sessionId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    setQuickQuery("");
+    setQuickReply("");
+    setQuickStatus("streaming");
+    setQuickSessionId(sessionId);
+    quickSessionRef.current = sessionId;
+
+    // Endpoint/model/tools mirror the chat window's settings keys.
+    let settings: Record<string, unknown> = {};
+    try {
+      settings = await invoke<Record<string, unknown>>("load_settings");
+    } catch {
+      /* fall back to the localStorage mirrors */
+    }
+    const readStr = (key: string, fallback: string) => {
+      const value = settings[key];
+      if (typeof value === "string" && value.trim()) return value;
+      const local = localStorage.getItem(key);
+      return local && local.trim() ? local : fallback;
+    };
+    const readBool = (key: string) =>
+      settings[key] === true || String(settings[key]) === "true" || localStorage.getItem(key) === "true";
+
+    try {
+      await invoke("chat_send", {
+        request: {
+          sessionId,
+          model: readStr("nectar-ai-model", "gpt-4o-mini").trim(),
+          baseUrl: readStr("nectar-ai-base-url", "https://api.openai.com/v1").trim(),
+          messages: [{ role: "user", content: text }],
+          enableTools: readBool("nectar-ai-tools-enabled"),
+        },
+      });
+    } catch (e) {
+      if (quickSessionRef.current !== sessionId) return;
+      quickSessionRef.current = null;
+      setQuickSessionId(null);
+      setQuickStatus("error");
+      setQuickReply(String(e));
+    }
+  };
+
+  const stopQuickQuery = () => {
+    const sessionId = quickSessionRef.current;
+    if (!sessionId) return;
+    quickSessionRef.current = null;
+    setQuickSessionId(null);
+    setQuickStatus("idle");
+    invoke("chat_cancel", { sessionId }).catch(() => {});
+  };
 
   const refreshNotchMode = () => {
     invoke<string>('get_notch_mode_for_window').then(setNotchMode).catch(() => {});
@@ -2895,9 +3004,17 @@ function AppNotch() {
                         </button>
                       </div>
 
-                      <div className={`assistant-latest${assistantLatest ? "" : " empty"}`}>
-                        {assistantLatest || t("assistant.empty")}
-                      </div>
+                      {quickReply || quickStatus !== "idle" ? (
+                        <div
+                          className={`assistant-quick-reply${quickStatus === "error" ? " error" : ""}${quickStatus === "streaming" ? " streaming" : ""}`}
+                        >
+                          {quickReply || (quickStatus === "streaming" ? "…" : "")}
+                        </div>
+                      ) : (
+                        <div className={`assistant-latest${assistantLatest ? "" : " empty"}`}>
+                          {assistantLatest || t("assistant.empty")}
+                        </div>
+                      )}
 
                       <div className="assistant-recent-label">{t("assistant.recent")}</div>
                       <div className="assistant-recent">
@@ -2919,6 +3036,42 @@ function AppNotch() {
                           ))
                         )}
                       </div>
+
+                      {quickKeyReady === false ? (
+                        <div className="assistant-nokey">{t("assistant.noKey")}</div>
+                      ) : (
+                        <div className="assistant-quick-composer">
+                          <input
+                            className="assistant-quick-input"
+                            value={quickQuery}
+                            placeholder={t("assistant.quickPlaceholder")}
+                            onChange={(e) => setQuickQuery(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void sendQuickQuery();
+                              }
+                            }}
+                          />
+                          {quickStatus === "streaming" ? (
+                            <button
+                              className="assistant-send"
+                              title={t("assistant.stop")}
+                              onClick={stopQuickQuery}
+                            >
+                              ■
+                            </button>
+                          ) : (
+                            <button
+                              className="assistant-send"
+                              title={t("assistant.send")}
+                              onClick={() => void sendQuickQuery()}
+                            >
+                              ↑
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 )}

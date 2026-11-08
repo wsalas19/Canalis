@@ -96,6 +96,8 @@ Opt-in AI chat. The notch shows a satellite panel (latest reply + recent session
 | `nectar-ai-base-url` | string | `"https://generativelanguage.googleapis.com/v1beta/openai/"` | OpenAI-compatible API endpoint used by the chat window. Still the **override for the `custom` provider** (and kept in sync automatically for registered providers). Empty string falls back to the default. |
 | `nectar-ai-tools-enabled` | `"true"` / `"false"` | `"false"` | Allow the assistant to run read-only tools during a chat (`calendar_summary`, `clipboard_text`, `system_info`, `web_fetch`). Sent with each request as `enableTools`. Opt-in: stays off unless `"true"`. |
 | `nectar-ai-model` | string | `"gemini-1.5-flash-latest"` | Model id sent with every chat request (`DEFAULT_AI_MODEL` in `src/settings/useSettings.ts`). Synced automatically when a registered provider/model is chosen; for `custom` it is edited manually. Empty string falls back to the default. |
+| `nectar-ai-system-prompt` | string | `""` | Optional system prompt composed (in Rust) as the system message of every assistant request while the assistant is enabled. Empty string means no system message is injected. Not persisted with the chat sessions. |
+| `nectar-ai-inject-context` | `"true"` / `"false"` | `"false"` | When `"true"`, every assistant request also gets a context block (appended to the system message) holding the active window title and the current clipboard text, trimmed to 1000 characters. Opt-in: stays off unless `"true"`. |
 
 The API key is **not** a setting: it is stored in Windows Credential Manager under the service name `Canalis AI` and is only written by the `ai_set_key` command.
 

@@ -111,6 +111,10 @@ interface NotchTabProps {
   toggleAssistant: () => void;
   aiToolsEnabled: boolean;
   toggleAiTools: () => void;
+  aiSystemPrompt: string;
+  handleAiSystemPromptChange: (value: string) => void;
+  aiInjectContext: boolean;
+  toggleAiInjectContext: () => void;
   aiBaseUrl: string;
   handleAiBaseUrlChange: (value: string) => void;
   aiModel: string;
@@ -197,6 +201,10 @@ export function NotchTab({
   toggleAssistant,
   aiToolsEnabled,
   toggleAiTools,
+  aiSystemPrompt,
+  handleAiSystemPromptChange,
+  aiInjectContext,
+  toggleAiInjectContext,
   aiBaseUrl,
   handleAiBaseUrlChange,
   aiModel,
@@ -520,6 +528,25 @@ export function NotchTab({
                 </div>
               </SettingRow>
             )}
+
+            <SettingRow icon={Sparkles} label={t("notch.assistant.systemPrompt")} desc={t("notch.assistant.systemPrompt.desc")} divider={true}>
+              <div className="font-input-row assistant-field-row">
+                <textarea
+                  value={aiSystemPrompt}
+                  rows={3}
+                  spellCheck={false}
+                  placeholder={t("notch.assistant.systemPrompt.placeholder")}
+                  onChange={(e) => handleAiSystemPromptChange(e.target.value)}
+                />
+              </div>
+            </SettingRow>
+
+            <SettingRow icon={Wrench} label={t("notch.assistant.injectContext")} desc={t("notch.assistant.injectContext.desc")} divider={true}>
+              <label className="toggle-switch">
+                <input type="checkbox" checked={aiInjectContext} onChange={toggleAiInjectContext} />
+                <span className="slider"></span>
+              </label>
+            </SettingRow>
 
             <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={false}>
               <label className="toggle-switch">

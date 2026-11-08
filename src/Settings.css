@@ -901,6 +901,42 @@ input:checked + .slider:before {
   width: 260px;
 }
 
+/* System prompt textarea (Notch › Assistant): reuses the input tokens. */
+.font-input-row textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--window-line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: var(--text-body-sm);
+  font-family: inherit;
+  color: var(--text-color);
+  outline: none;
+  resize: vertical;
+  min-height: 60px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.font-input-row textarea:focus {
+  border-color: var(--nectar-accent, #007aff);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.font-input-row textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
+.light-mode .font-input-row textarea {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.light-mode .font-input-row textarea:focus {
+  background: rgba(0, 0, 0, 0.06);
+}
+
 .font-input-row input {
   width: 100%;
   min-width: 0;

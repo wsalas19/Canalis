@@ -519,6 +519,16 @@ pub fn get_setting_str(_app: &tauri::AppHandle, key: &str) -> Option<String> {
     guard.get(key)?.as_str().map(|s| s.to_string())
 }
 
+/// Read any boolean value from the settings cache. Returns false when the key is absent.
+pub fn get_setting_bool(_app: &tauri::AppHandle, key: &str) -> bool {
+    let cache = crate::state::SETTINGS_CACHE.get();
+    let guard = cache.and_then(|c| c.lock().ok());
+    guard
+        .and_then(|g| g.get(key).cloned())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 /// Re-assert HWND_TOPMOST without activating the window.
 ///
 /// Tauri's `set_always_on_top(true)` calls `SetWindowPos(HWND_TOPMOST)` without

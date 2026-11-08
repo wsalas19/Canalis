@@ -259,6 +259,10 @@ function SettingsApp() {
               toggleAssistant={settings.toggleAssistant}
               aiToolsEnabled={settings.aiToolsEnabled}
               toggleAiTools={settings.toggleAiTools}
+              aiSystemPrompt={settings.aiSystemPrompt}
+              handleAiSystemPromptChange={settings.handleAiSystemPromptChange}
+              aiInjectContext={settings.aiInjectContext}
+              toggleAiInjectContext={settings.toggleAiInjectContext}
               aiBaseUrl={settings.aiBaseUrl}
               handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
               aiModel={settings.aiModel}

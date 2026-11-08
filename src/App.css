@@ -2675,3 +2675,80 @@ img {
     font-size: var(--text-caption-strong);
     color: var(--nectar-text-muted, rgba(255, 255, 255, 0.45));
 }
+
+/* Quick composer (ask from the notch panel) */
+.assistant-quick-reply {
+    flex: 1 1 auto;
+    min-height: 0;
+    font-size: var(--text-body-sm);
+    line-height: 1.45;
+    color: var(--nectar-text-muted, rgba(255, 255, 255, 0.72));
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-y: auto;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overscroll-behavior: contain;
+}
+
+.assistant-quick-reply.streaming {
+    color: var(--nectar-text, #fff);
+}
+
+.assistant-quick-reply.error {
+    color: #ff6b6b;
+}
+
+.assistant-nokey {
+    padding: 3px 8px;
+    font-size: var(--text-caption-strong);
+    color: var(--nectar-text-muted, rgba(255, 255, 255, 0.45));
+}
+
+.assistant-quick-composer {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.assistant-quick-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--nectar-text, #fff);
+    font-family: inherit;
+    font-size: var(--text-caption-strong);
+    padding: 3px 4px;
+    outline: none;
+}
+
+.assistant-quick-input::placeholder {
+    color: var(--nectar-text-muted, rgba(255, 255, 255, 0.4));
+}
+
+.assistant-send {
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--nectar-text, #fff);
+    font-family: inherit;
+    font-size: var(--text-caption-strong);
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.assistant-send:hover {
+    background: rgba(255, 255, 255, 0.24);
+}
