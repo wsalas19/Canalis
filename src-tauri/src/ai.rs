@@ -337,8 +337,16 @@ fn persist_assistant(app: &AppHandle, session_id: &str, message: ChatMessage) {
 /// Cap on the assistant-visible text produced by a tool, so a huge clipboard
 /// paste cannot blow up the context or the request payload.
 const TOOL_RESULT_CHARS: usize = 2000;
+/// Cap on the readable text a `web_fetch` result may hold. A bit larger than
+/// `TOOL_RESULT_CHARS`, since pages are denser than tool outputs.
+const WEB_FETCH_CHARS: usize = 4000;
+/// Cap on the raw body a `web_fetch` is willing to read.
+const WEB_FETCH_BODY_LIMIT: usize = 1024 * 1024;
+/// How long a single `web_fetch` GET may take, including reading the body.
+const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 const TINY_SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
+const URL_SCHEMA: &str = r#"{"type":"object","properties":{"url":{"type":"string","description":"Absolute http:// or https:// URL to fetch"}},"required":["url"],"additionalProperties":false}"#;
 
 /// Read-only function tools offered to the model when `enableTools` is set.
 fn tools_json() -> serde_json::Value {
@@ -367,10 +375,19 @@ fn tools_json() -> serde_json::Value {
                 "parameters": TINY_SCHEMA,
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_fetch",
+                "description": "Fetches a URL and returns the readable text content. Only GET requests are made.",
+                "parameters": URL_SCHEMA,
+            },
+        },
     ])
 }
 
-// These three stay read-only: no arguments are accepted and nothing is written.
+// These stay read-only: the first three accept no arguments and nothing is
+// written. `web_fetch` only ever issues GET requests against http(s) URLs.
 fn tool_calendar_summary(app: &AppHandle) -> String {
     let Some(path) = app
         .path()
@@ -549,6 +566,79 @@ fn execute_tool(app: &AppHandle, name: &str) -> String {
         "system_info" => tool_system_info(),
         other => format!("Unknown tool: {other}"),
     }
+}
+
+/// `web_fetch`: GET the URL, keep at most ~1 MB of the body, strip HTML tags
+/// when the response is HTML, and collapse whitespace. Every failure becomes a
+/// short model-visible string; nothing is logged.
+async fn tool_web_fetch(arguments: &str, client: &reqwest::Client) -> String {
+    let parsed = match serde_json::from_str::<serde_json::Value>(arguments.trim()) {
+        Ok(value) => value,
+        Err(_) => return "web_fetch needs a JSON object with a \"url\" string.".to_string(),
+    };
+    let url = match parsed.get("url").and_then(|u| u.as_str()).map(str::trim) {
+        Some(url) if !url.is_empty() => url,
+        _ => return "web_fetch needs a \"url\" string argument.".to_string(),
+    };
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return "web_fetch needs an http:// or https:// URL.".to_string();
+    }
+
+    let response = match client.get(url).timeout(WEB_FETCH_TIMEOUT).send().await {
+        Ok(response) => response,
+        Err(_) => return "Couldn't fetch the page.".to_string(),
+    };
+    if !response.status().is_success() {
+        return "Couldn't fetch the page.".to_string();
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(_) => return "Couldn't fetch the page.".to_string(),
+    };
+    let bytes = &bytes[..bytes.len().min(WEB_FETCH_BODY_LIMIT)];
+    let body = String::from_utf8_lossy(bytes);
+
+    let is_html = content_type.contains("text/html")
+        || content_type.contains("xml")
+        || (content_type.is_empty() && body.trim_start().starts_with('<'));
+    let text = if is_html { strip_html(&body) } else { body.to_string() };
+    trunc_chars(&text, WEB_FETCH_CHARS).unwrap_or_else(|| "The page has no readable text.".to_string())
+}
+
+/// Dependency-free tag stripper: drops `<...>` spans and collapses runs of
+/// whitespace to one space.
+fn strip_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut last_was_space = true;
+    for ch in input.chars() {
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        out.push(ch);
+        last_was_space = false;
+    }
+    out.trim_end().to_string()
 }
 
 // ------------------------------------------------------------- streaming
@@ -997,6 +1087,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         for tc in &outcome.tool_calls {
             let (result, failed) = match tc.name.as_str() {
                 "calendar_summary" | "clipboard_text" | "system_info" => (execute_tool(app, &tc.name), false),
+                "web_fetch" => (tool_web_fetch(&tc.arguments, &client).await, false),
                 other => (format!("Unknown tool: {other}"), true),
             };
             emit_tool(app, &session_id, &tc.name, "running");
@@ -1222,5 +1313,24 @@ mod tests {
         assert!(status_error(reqwest::StatusCode::UNAUTHORIZED, "").contains("API key"));
         assert!(status_error(reqwest::StatusCode::NOT_FOUND, "").contains("base URL"));
         assert!(status_error(reqwest::StatusCode::BAD_REQUEST, "bad model").contains("bad model"));
+    }
+
+    #[test]
+    fn strip_html_drops_tags_and_collapses_whitespace() {
+        assert_eq!(strip_html("<!doctype html>\n<html><head><title>t</title></head>"), "t");
+        assert_eq!(strip_html("  Hello <b>world</b>,\n\n how   are <i>you</i>? "), "Hello world, how are you?");
+        assert_eq!(strip_html("a < script >x</script> b"), "a x b");
+        assert_eq!(strip_html("plain text"), "plain text");
+    }
+
+    #[test]
+    fn web_fetch_rejects_bad_arguments_before_fetching() {
+        let client = reqwest::Client::new();
+        let run = |args: &str| tauri::async_runtime::block_on(tool_web_fetch(args, &client));
+        assert_eq!(run("not json"), "web_fetch needs a JSON object with a \"url\" string.");
+        assert_eq!(run("{}"), "web_fetch needs a \"url\" string argument.");
+        assert_eq!(run(r#"{"url":42}"#), "web_fetch needs a \"url\" string argument.");
+        assert_eq!(run(r#"{"url":"  "}"#), "web_fetch needs a \"url\" string argument.");
+        assert_eq!(run(r#"{"url":"ftp://example.com"}"#), "web_fetch needs an http:// or https:// URL.");
     }
 }

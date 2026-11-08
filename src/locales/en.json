@@ -81,7 +81,7 @@
   "notch.assistant.model": "Model",
   "notch.assistant.model.desc": "Model id sent with each request, e.g. gpt-4o-mini",
   "notch.assistant.tools": "Assistant can use tools",
-  "notch.assistant.tools.desc": "Read-only local tools: calendar_summary, clipboard_text, system_info",
+  "notch.assistant.tools.desc": "Read-only tools: calendar_summary, clipboard_text, system_info, web_fetch",
   "assistant.tool.used": "used",
   "assistant.tool.running": "running",
   "assistant.tool.error": "failed",

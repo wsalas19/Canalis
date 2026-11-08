@@ -81,7 +81,7 @@
   "notch.assistant.model": "Model",
   "notch.assistant.model.desc": "Her istekte gönderilen model kimliği, örn. gpt-4o-mini",
   "notch.assistant.tools": "Asistan araçları kullanabilir",
-  "notch.assistant.tools.desc": "Salt okunur yerel araçlar: calendar_summary, clipboard_text, system_info",
+  "notch.assistant.tools.desc": "Salt okunur araçlar: calendar_summary, clipboard_text, system_info, web_fetch",
   "assistant.tool.used": "kullanıldı",
   "assistant.tool.running": "çalışıyor",
   "assistant.tool.error": "başarısız",

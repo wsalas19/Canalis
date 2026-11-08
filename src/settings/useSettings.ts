@@ -97,8 +97,9 @@ function readBool(val: string | null): boolean {
 
 // The chat window falls back to these when its settings are empty; keep them in
 // sync with Chat.tsx.
-export const DEFAULT_AI_BASE_URL = "https://api.openai.com/v1";
-export const DEFAULT_AI_MODEL = "gpt-4o-mini";
+export const DEFAULT_AI_BASE_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai/";
+export const DEFAULT_AI_MODEL = "gemini-1.5-flash-latest";
 
 function parseDrives(val: string | null): string[] {
   try {
