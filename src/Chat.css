@@ -280,6 +280,55 @@ button {
   flex-shrink: 0;
 }
 
+/* Per-session model/endpoint override ---------------------------------- */
+
+.chat-model-tag {
+  margin-left: 10px;
+  font-size: var(--text-caption, 11px);
+  font-weight: 500;
+  color: var(--nectar-text-muted, rgba(255, 255, 255, 0.55));
+  letter-spacing: 0;
+}
+
+.chat-override-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(255, 180, 70, 0.16);
+  color: rgb(255, 190, 100);
+}
+
+.chat-override-editor {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-override-editor .chat-field {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-override-editor .chat-field span {
+  font-size: 10px;
+  color: var(--nectar-text-muted, rgba(255, 255, 255, 0.55));
+}
+
+.chat-override-editor input {
+  width: 170px;
+  font-size: 12px;
+}
+
+.chat-override-actions {
+  display: flex;
+  gap: 4px;
+}
+
 .chat-icon {
   display: inline-flex;
   align-items: center;

@@ -30,6 +30,13 @@ interface SessionRow {
   lastMessage: string;
 }
 
+// `chat_session` response: history plus the per-session overrides.
+interface SessionDetail {
+  messages: { role: Role; content: string }[];
+  overrideModel?: string;
+  overrideBaseUrl?: string;
+}
+
 interface ChunkEvent {
   sessionId: string;
   delta: string;
@@ -235,6 +242,14 @@ function ChatWindow() {
   const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmEvent | null>(null);
   const [confirmDecisions, setConfirmDecisions] = useState<Record<string, boolean>>({});
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  // Per-session overrides for model and endpoint. Empty string means "no
+  // override — follow the global setting".
+  const [sessionOverrideModel, setSessionOverrideModel] = useState("");
+  const [sessionOverrideBaseUrl, setSessionOverrideBaseUrl] = useState("");
+  const [overrideEditorOpen, setOverrideEditorOpen] = useState(false);
+  const [overrideModelDraft, setOverrideModelDraft] = useState("");
+  const [overrideBaseUrlDraft, setOverrideBaseUrlDraft] = useState("");
 
   const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -498,13 +513,17 @@ function ChatWindow() {
     setToolStatus(null);
     setPendingConfirmation(null);
     stickRef.current = true;
+    const effectiveModel = sessionOverrideModel.trim() || model.trim() || DEFAULT_MODEL;
+    const effectiveBaseUrl = sessionOverrideBaseUrl.trim() || baseUrl.trim() || DEFAULT_BASE_URL;
     try {
       await invoke("chat_send", {
         request: {
           sessionId,
-          model: model.trim() || DEFAULT_MODEL,
-          baseUrl: baseUrl.trim() || DEFAULT_BASE_URL,
+          model: effectiveModel,
+          baseUrl: effectiveBaseUrl,
           enableTools: toolsEnabled,
+          overrideModel: sessionOverrideModel.trim() || null,
+          overrideBaseUrl: sessionOverrideBaseUrl.trim() || null,
           messages: history,
         },
       });
@@ -582,7 +601,10 @@ function ChatWindow() {
     if (messages[id]) return;
     setLoadingId(id);
     try {
-      const rows = await invoke<{ role: Role; content: string }[]>("chat_session", { id });
+      const detail = await invoke<SessionDetail>("chat_session", { id });
+      const rows = Array.isArray(detail?.messages) ? detail.messages : [];
+      setSessionOverrideModel(typeof detail?.overrideModel === "string" ? detail.overrideModel : "");
+      setSessionOverrideBaseUrl(typeof detail?.overrideBaseUrl === "string" ? detail.overrideBaseUrl : "");
       setMessages((prev) =>
         prev[id]
           ? prev
@@ -623,6 +645,9 @@ function ChatWindow() {
     if (activeId === id) {
       setActiveId(null);
       setDraft("");
+      setSessionOverrideModel("");
+      setSessionOverrideBaseUrl("");
+      setOverrideEditorOpen(false);
     }
     if (streamingId === id) {
       streamRef.current = null;
@@ -635,7 +660,43 @@ function ChatWindow() {
     setActiveId(null);
     setDraft("");
     stickRef.current = true;
+    // A fresh session starts without overrides.
+    setSessionOverrideModel("");
+    setSessionOverrideBaseUrl("");
+    setOverrideEditorOpen(false);
     inputRef.current?.focus();
+  };
+
+  // "Override" editor open: seed the drafts with the current values.
+  const openOverrideEditor = () => {
+    setOverrideModelDraft(sessionOverrideModel);
+    setOverrideBaseUrlDraft(sessionOverrideBaseUrl);
+    setOverrideEditorOpen((open) => !open);
+  };
+
+  // Persist overrides for the active session. Empty drafts clear them.
+  const saveOverride = async () => {
+    const id = activeId;
+    if (!id) {
+      setSessionOverrideModel(overrideModelDraft.trim());
+      setSessionOverrideBaseUrl(overrideBaseUrlDraft.trim());
+      setOverrideEditorOpen(false);
+      return;
+    }
+    const nextModel = overrideModelDraft.trim();
+    const nextBaseUrl = overrideBaseUrlDraft.trim();
+    try {
+      await invoke("chat_session_override", {
+        id,
+        overrideModel: nextModel || null,
+        overrideBaseUrl: nextBaseUrl || null,
+      });
+    } catch {
+      /* keep the local state even if persistence fails */
+    }
+    setSessionOverrideModel(nextModel);
+    setSessionOverrideBaseUrl(nextBaseUrl);
+    setOverrideEditorOpen(false);
   };
 
   const saveKey = async () => {
@@ -664,6 +725,8 @@ function ChatWindow() {
   };
 
   const setupVisible = keyReady === false || showSetup;
+  const overrideActive = sessionOverrideModel.trim() !== "" || sessionOverrideBaseUrl.trim() !== "";
+  const headerModel = sessionOverrideModel.trim() || model.trim() || DEFAULT_MODEL;
 
   return (
     <div className="chat">
@@ -763,15 +826,55 @@ function ChatWindow() {
 
           <main className="chat-main">
             <div className="chat-header">
-              <div className="chat-heading">{title}</div>
-              <div className="chat-header-actions">
-                <button className="chat-icon" aria-label="API key" title="API key" onClick={() => setShowSetup(true)}>
-                  <KeyRound size={13} />
-                </button>
-                <button className="chat-icon labeled" onClick={newChat}>
-                  <Plus size={13} /> New chat
-                </button>
+              <div className="chat-heading">
+                {title}
+                <span className="chat-model-tag" title={t("assistant.overrideBaseUrl") || "Base URL"}>
+                  {headerModel}
+                  {overrideActive && <span className="chat-override-badge">{t("assistant.overrideActive")}</span>}
+                </span>
               </div>
+              {overrideEditorOpen ? (
+                <div className="chat-override-editor">
+                  <label className="chat-field">
+                    <span>{t("assistant.overrideModel")}</span>
+                    <input
+                      value={overrideModelDraft}
+                      spellCheck={false}
+                      onChange={(e) => setOverrideModelDraft(e.target.value)}
+                      placeholder={model.trim() || DEFAULT_MODEL}
+                    />
+                  </label>
+                  <label className="chat-field">
+                    <span>{t("assistant.overrideBaseUrl")}</span>
+                    <input
+                      value={overrideBaseUrlDraft}
+                      spellCheck={false}
+                      onChange={(e) => setOverrideBaseUrlDraft(e.target.value)}
+                      placeholder={baseUrl.trim() || DEFAULT_BASE_URL}
+                    />
+                  </label>
+                  <div className="chat-override-actions">
+                    <button className="chat-icon labeled" onClick={saveOverride}>
+                      {t("assistant.saveOverride")}
+                    </button>
+                    <button className="chat-icon labeled" onClick={() => setOverrideEditorOpen(false)}>
+                      {t("assistant.cancelOverride")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="chat-header-actions">
+                  <button className="chat-icon labeled" onClick={openOverrideEditor}>
+                    {t("assistant.overrideModel")}
+                  </button>
+                  <button className="chat-icon" aria-label="API key" title="API key" onClick={() => setShowSetup(true)}>
+                    <KeyRound size={13} />
+                  </button>
+                  <button className="chat-icon labeled" onClick={newChat}>
+                    <Plus size={13} /> New chat
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>

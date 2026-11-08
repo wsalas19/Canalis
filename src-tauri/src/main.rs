@@ -157,6 +157,7 @@ fn main() {
                     .unwrap(),
             }
         })
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
@@ -313,6 +314,7 @@ fn main() {
             ai::chat_tool_confirm,
             ai::chat_sessions,
             ai::chat_session,
+            ai::chat_session_override,
             ai::chat_delete_session
         ])
         .setup(|app| {
@@ -359,6 +361,47 @@ fn main() {
             }
 
             sync_overlays(app.handle());
+
+            // Global shortcut: Alt+Space focuses the notch and switches the
+            // frontend to assistant mode. Falls back to Alt+Shift+Space when
+            // the OS already owns Alt+Space.
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState, ShortcutEvent};
+
+                fn focus_notch_window(app: &tauri::AppHandle) -> bool {
+                    let window = if let Some(w) = app.get_webview_window("main") {
+                        Some(w)
+                    } else {
+                        app.webview_windows()
+                            .into_iter()
+                            .find(|(label, _)| label.starts_with("main"))
+                            .map(|(_, w)| w)
+                    };
+                    if let Some(w) = window {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                        let _ = tauri::Emitter::emit(&w, "focus-assistant", ());
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                fn on_assistant_shortcut(app: &tauri::AppHandle, _shortcut: &Shortcut, event: ShortcutEvent) {
+                    if event.state() == ShortcutState::Pressed && !focus_notch_window(app) {
+                        diagnostics::log("global shortcut fired: no notch window found");
+                    }
+                }
+
+                let gh = app.global_shortcut();
+                if let Err(e) = gh.on_shortcut("Alt+Space", on_assistant_shortcut) {
+                    diagnostics::log(&format!("Alt+Space global shortcut unavailable ({e}); falling back to Alt+Shift+Space"));
+                    if let Err(e2) = gh.on_shortcut("Alt+Shift+Space", on_assistant_shortcut) {
+                        diagnostics::log(&format!("Alt+Shift+Space fallback registration also failed: {e2}"));
+                    }
+                }
+            }
+
 
             {
                 let ah = app.handle().clone();

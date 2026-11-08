@@ -830,9 +830,10 @@ function AppNotch() {
           setAssistantLatest("");
           return;
         }
-        const messages = await invoke<{ role: string; content: string }[]>("chat_session", { id: newest.id });
+        const detail = await invoke<{ messages?: { role: string; content: string }[] }>("chat_session", { id: newest.id });
         if (cancelled) return;
-        const lastReply = (Array.isArray(messages) ? messages : [])
+        const messages = Array.isArray(detail?.messages) ? detail.messages : [];
+        const lastReply = messages
           .slice()
           .reverse()
           .find((m) => m.role === "assistant" && typeof m.content === "string" && m.content.trim());
@@ -1281,6 +1282,18 @@ function AppNotch() {
     const unlisten = listen("start-tour", startTour);
     return () => { unlisten.then(f => f()); };
   }, [windowLabel, startTour]);
+
+  // Global hotkey (Alt+Space): focus the notch and open the assistant panel.
+  useEffect(() => {
+    if (windowLabel !== 'main') return;
+    const unlisten = listen("focus-assistant", () => {
+      if (!settingsAssistantEnabled) return;
+      setNectarMode('assistant');
+      setIsExpanded(true);
+      rememberedModeRef.current = 'assistant';
+    });
+    return () => { unlisten.then(f => f()); };
+  }, [windowLabel, settingsAssistantEnabled, setNectarMode, setIsExpanded]);
 
   useEffect(() => {
     if (ccView !== 'main' && (!isHovered || nectarMode !== 'command-center')) setCcView('main');

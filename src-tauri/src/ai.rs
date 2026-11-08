@@ -140,6 +140,13 @@ pub struct ChatRequest {
     /// Opt-in read-only tool calling. Old clients omit it and never see tools.
     #[serde(default)]
     pub enable_tools: bool,
+    /// Per-session model override persisted with the session; `None` uses the
+    /// global setting. `model` above is already the effective value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_model: Option<String>,
+    /// Per-session base URL override, same rules as `override_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_base_url: Option<String>,
 }
 
 /// On-disk shape of one session. Deliberately snake_case: it is the file
@@ -154,6 +161,12 @@ struct StoredSession {
     updated_at: i64,
     #[serde(default)]
     messages: Vec<ChatMessage>,
+    /// Per-session model/base URL overrides (`None` = use the global value).
+    /// Deliberately snake_case, matching the rest of the file contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    override_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    override_base_url: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -309,12 +322,46 @@ pub fn chat_sessions(app: AppHandle) -> Result<Vec<SessionMeta>, String> {
     Ok(metas)
 }
 
+/// `chat_session` response: full history plus the per-session overrides, so the
+/// header can show the effective model and edit them.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    pub messages: Vec<ChatMessage>,
+    pub override_model: Option<String>,
+    pub override_base_url: Option<String>,
+}
+
 #[tauri::command]
-pub fn chat_session(app: AppHandle, id: String) -> Result<Vec<ChatMessage>, String> {
+pub fn chat_session(app: AppHandle, id: String) -> Result<SessionDetail, String> {
     let _store = STORE_LOCK.lock().ok();
     let path = store_path(&app);
     let store = read_store(path.as_deref());
-    Ok(store.sessions.iter().find(|s| s.id == id).map(|s| s.messages.clone()).unwrap_or_default())
+    let session = store.sessions.iter().find(|s| s.id == id);
+    Ok(SessionDetail {
+        messages: session.map(|s| s.messages.clone()).unwrap_or_default(),
+        override_model: session.and_then(|s| s.override_model.clone()),
+        override_base_url: session.and_then(|s| s.override_base_url.clone()),
+    })
+}
+
+/// Persist the per-session model/base URL overrides. `None` clears them.
+#[tauri::command]
+pub fn chat_session_override(
+    app: AppHandle,
+    id: String,
+    override_model: Option<String>,
+    override_base_url: Option<String>,
+) -> Result<(), String> {
+    let _store = STORE_LOCK.lock().ok();
+    let path = store_path(&app);
+    let mut store = read_store(path.as_deref());
+    if let Some(session) = store.sessions.iter_mut().find(|s| s.id == id) {
+        session.override_model = override_model.filter(|m| !m.trim().is_empty());
+        session.override_base_url = override_base_url.filter(|u| !u.trim().is_empty());
+        save_store(path.as_deref(), &store);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -352,12 +399,18 @@ fn persist_user_turn(app: &AppHandle, request: &ChatRequest) {
                 session.title = title;
             }
             session.updated_at = now;
+            // The request carries the overrides the UI is currently using, so
+            // keep the session record in step with them.
+            session.override_model = request.override_model.clone();
+            session.override_base_url = request.override_base_url.clone();
         }
         None => store.sessions.push(StoredSession {
             id: request.session_id.clone(),
             title,
             updated_at: now,
             messages: request.messages.clone(),
+            override_model: request.override_model.clone(),
+            override_base_url: request.override_base_url.clone(),
         }),
     }
     save_store(path.as_deref(), &store);
@@ -377,6 +430,7 @@ fn persist_assistant(app: &AppHandle, session_id: &str, message: ChatMessage) {
             title: "New chat".to_string(),
             updated_at: now,
             messages: vec![message],
+            ..StoredSession::default()
         });
     }
     save_store(path.as_deref(), &store);
@@ -1722,6 +1776,7 @@ mod tests {
                 ChatMessage { role: "user".to_string(), content: "Second".to_string() },
                 ChatMessage { role: "assistant".to_string(), content: "new answer".to_string() },
             ],
+            ..StoredSession::default()
         };
         let meta = meta_for(&session);
         assert_eq!(meta.title, "First question");
@@ -1744,6 +1799,7 @@ mod tests {
                 title: "T".to_string(),
                 updated_at: 7,
                 messages: vec![ChatMessage { role: "user".to_string(), content: "hi".to_string() }],
+                ..StoredSession::default()
             }],
         };
         save_store(Some(&path), &store);
