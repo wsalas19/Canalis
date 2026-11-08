@@ -32,6 +32,7 @@ import { StatusWidgetConfig } from "../components/StatusWidgetConfig";
 import { DualClockPicker } from "../components/DualClockPicker";
 import { zoneOffsetLabel } from "../dualClock";
 import type { WidgetConfig, MonitorInfo, MonitorMode } from "./types";
+import { CUSTOM_PROVIDER_ID, type AiProvider } from "../ai/providers";
 import { usePerMonitor } from "./usePerMonitor";
 import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL } from "./useSettings";
 import { useT } from "../i18n";
@@ -114,6 +115,9 @@ interface NotchTabProps {
   handleAiBaseUrlChange: (value: string) => void;
   aiModel: string;
   handleAiModelChange: (value: string) => void;
+  aiProvider: string;
+  aiProviders: AiProvider[];
+  selectAiProvider: (value: string) => void;
   statusWidgets: WidgetConfig;
   handleWidgetsChange: (config: WidgetConfig) => void;
   hasBattery: boolean;
@@ -197,6 +201,9 @@ export function NotchTab({
   handleAiBaseUrlChange,
   aiModel,
   handleAiModelChange,
+  aiProvider,
+  aiProviders,
+  selectAiProvider,
   statusWidgets,
   handleWidgetsChange,
   hasBattery,
@@ -204,6 +211,16 @@ export function NotchTab({
 }: NotchTabProps) {
   const t = useT();
   const caldav = useCaldav();
+  const providerOptions = [
+    ...aiProviders.map((p) => ({ value: p.id, label: p.displayName })),
+    { value: CUSTOM_PROVIDER_ID, label: t("notch.assistant.customEndpoint") },
+  ];
+  const currentProvider = aiProviders.find((p) => p.id === aiProvider);
+  const providerHasModels = Boolean(currentProvider && currentProvider.models.length > 0);
+  const modelOptions = (currentProvider?.models ?? []).map((m) => ({
+    value: m.id,
+    label: m.displayName,
+  }));
   const sources = (caldav.account ? 1 : 0) + caldav.links.length;
   const perMonitor = usePerMonitor(notchMode, notchModeByMonitor, replaceNotchModes, monitors);
   const multiMonitor = notchMonitorMode === "all" && monitors.length > 1;
@@ -447,29 +464,62 @@ export function NotchTab({
 
         {assistantEnabled && (
           <>
-            <SettingRow icon={Globe} label={t("notch.assistant.baseUrl")} desc={t("notch.assistant.baseUrl.desc")}>
-              <div className="font-input-row assistant-field-row">
-                <input
-                  type="text"
-                  value={aiBaseUrl}
-                  spellCheck={false}
-                  placeholder={DEFAULT_AI_BASE_URL}
-                  onChange={(e) => handleAiBaseUrlChange(e.target.value)}
-                />
-              </div>
+            <SettingRow icon={Globe} label={t("notch.assistant.provider")} desc={t("notch.assistant.provider.desc")}>
+              <Dropdown
+                value={aiProvider}
+                options={providerOptions}
+                onChange={selectAiProvider}
+                placeholder={t("assistant.providerNotFound")}
+              />
             </SettingRow>
 
-            <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")} divider={aiToolsEnabled}>
-              <div className="font-input-row assistant-field-row">
-                <input
-                  type="text"
+            {aiProvider === CUSTOM_PROVIDER_ID ? (
+              <>
+                <SettingRow icon={Globe} label={t("notch.assistant.customEndpoint")} desc={t("notch.assistant.customEndpoint.desc")}>
+                  <div className="font-input-row assistant-field-row">
+                    <input
+                      type="text"
+                      value={aiBaseUrl}
+                      spellCheck={false}
+                      placeholder={DEFAULT_AI_BASE_URL}
+                      onChange={(e) => handleAiBaseUrlChange(e.target.value)}
+                    />
+                  </div>
+                </SettingRow>
+
+                <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.customModel.desc")}>
+                  <div className="font-input-row assistant-field-row">
+                    <input
+                      type="text"
+                      value={aiModel}
+                      spellCheck={false}
+                      placeholder={DEFAULT_AI_MODEL}
+                      onChange={(e) => handleAiModelChange(e.target.value)}
+                    />
+                  </div>
+                </SettingRow>
+              </>
+            ) : providerHasModels ? (
+              <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")}>
+                <Dropdown
                   value={aiModel}
-                  spellCheck={false}
-                  placeholder={DEFAULT_AI_MODEL}
-                  onChange={(e) => handleAiModelChange(e.target.value)}
+                  options={modelOptions}
+                  onChange={handleAiModelChange}
+                  placeholder={t("assistant.modelNotFound")}
                 />
-              </div>
-            </SettingRow>
+              </SettingRow>
+            ) : (
+              <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")}>
+                <div className="font-input-row assistant-field-row">
+                  <input
+                    type="text"
+                    value={aiModel}
+                    spellCheck={false}
+                    onChange={(e) => handleAiModelChange(e.target.value)}
+                  />
+                </div>
+              </SettingRow>
+            )}
 
             <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={false}>
               <label className="toggle-switch">

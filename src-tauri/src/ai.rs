@@ -45,6 +45,44 @@ fn stored_key() -> Option<String> {
     entry().ok()?.get_password().ok()
 }
 
+// ---------------------------------------------------------------- providers
+
+/// A model exposed by a bundled OpenAI-compatible provider.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModel {
+    pub id: String,
+    pub display_name: String,
+    pub context: u64,
+    pub tools: bool,
+    pub vision: bool,
+}
+
+/// A bundled provider entry: base URL, key page and known models.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProvider {
+    pub id: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub api_key_url: Option<String>,
+    pub requires_api_key: bool,
+    pub models: Vec<AiModel>,
+}
+
+#[derive(Clone, Deserialize)]
+struct ProviderRegistry {
+    providers: Vec<AiProvider>,
+}
+
+#[tauri::command]
+pub fn ai_providers() -> Result<Vec<AiProvider>, String> {
+    const JSON: &str = include_str!("../resources/ai_providers.json");
+    serde_json::from_str::<ProviderRegistry>(JSON)
+        .map(|r| r.providers)
+        .map_err(|e| format!("Failed to load provider registry: {e}"))
+}
+
 #[tauri::command]
 pub fn ai_key_status() -> bool {
     stored_key().is_some()

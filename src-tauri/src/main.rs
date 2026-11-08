@@ -304,6 +304,7 @@ fn main() {
             ics::ics_remove_link,
             ics::ics_detect,
             ai::ai_key_status,
+            ai::ai_providers,
             ai::ai_set_key,
             ai::ai_clear_key,
             ai::chat_send,

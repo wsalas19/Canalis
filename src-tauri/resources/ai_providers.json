@@ -1,0 +1,50 @@
+{
+  "providers": [
+    {
+      "id": "google-gemini",
+      "displayName": "Google Gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "apiKeyUrl": "https://aistudio.google.com/app/apikey",
+      "requiresApiKey": true,
+      "models": [
+        { "id": "gemini-1.5-flash-latest", "displayName": "Gemini 1.5 Flash", "context": 1000000, "tools": true, "vision": true },
+        { "id": "gemini-1.5-pro-latest", "displayName": "Gemini 1.5 Pro", "context": 2000000, "tools": true, "vision": true }
+      ]
+    },
+    {
+      "id": "openai",
+      "displayName": "OpenAI",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyUrl": "https://platform.openai.com/api-keys",
+      "requiresApiKey": true,
+      "models": [
+        { "id": "gpt-4o-mini", "displayName": "GPT-4o mini", "context": 128000, "tools": true, "vision": false },
+        { "id": "gpt-4o", "displayName": "GPT-4o", "context": 128000, "tools": true, "vision": true }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "displayName": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyUrl": "https://openrouter.ai/keys",
+      "requiresApiKey": true,
+      "models": []
+    },
+    {
+      "id": "ollama",
+      "displayName": "Ollama (local)",
+      "baseUrl": "http://localhost:11434/v1",
+      "apiKeyUrl": null,
+      "requiresApiKey": false,
+      "models": []
+    },
+    {
+      "id": "custom",
+      "displayName": "Custom endpoint",
+      "baseUrl": "",
+      "apiKeyUrl": null,
+      "requiresApiKey": true,
+      "models": []
+    }
+  ]
+}

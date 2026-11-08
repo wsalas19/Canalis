@@ -92,9 +92,10 @@ Opt-in AI chat. The notch shows a satellite panel (latest reply + recent session
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `nectar-assistant-enabled` | `"true"` / `"false"` | `"false"` | Show the assistant satellite panel in the notch and include it in the panel scroll order. Opt-in: the AI integration stays off until this is `"true"`. |
-| `nectar-ai-base-url` | string | `"https://generativelanguage.googleapis.com/v1beta/openai/"` | OpenAI-compatible API endpoint used by the chat window (Gemini's OpenAI compatibility layer). Empty string falls back to the default. |
+| `nectar-ai-provider` | string | `"google-gemini"` | Which registered AI provider the assistant uses. Falls back to `"custom"` when the key is missing (pre-registry setup); legacy installs are migrated once on load and the existing base URL/model are kept. Selecting a registered provider in Settings syncs `nectar-ai-base-url` and `nectar-ai-model` from the backend `ai_providers` registry. |
+| `nectar-ai-base-url` | string | `"https://generativelanguage.googleapis.com/v1beta/openai/"` | OpenAI-compatible API endpoint used by the chat window. Still the **override for the `custom` provider** (and kept in sync automatically for registered providers). Empty string falls back to the default. |
 | `nectar-ai-tools-enabled` | `"true"` / `"false"` | `"false"` | Allow the assistant to run read-only tools during a chat (`calendar_summary`, `clipboard_text`, `system_info`, `web_fetch`). Sent with each request as `enableTools`. Opt-in: stays off unless `"true"`. |
-| `nectar-ai-model` | string | `"gemini-1.5-flash-latest"` | Model id sent with every chat request (`DEFAULT_AI_MODEL` in `src/settings/useSettings.ts`). Empty string falls back to the default. |
+| `nectar-ai-model` | string | `"gemini-1.5-flash-latest"` | Model id sent with every chat request (`DEFAULT_AI_MODEL` in `src/settings/useSettings.ts`). Synced automatically when a registered provider/model is chosen; for `custom` it is edited manually. Empty string falls back to the default. |
 
 The API key is **not** a setting: it is stored in Windows Credential Manager under the service name `Canalis AI` and is only written by the `ai_set_key` command.
 

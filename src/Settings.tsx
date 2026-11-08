@@ -263,6 +263,9 @@ function SettingsApp() {
               handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
               aiModel={settings.aiModel}
               handleAiModelChange={settings.handleAiModelChange}
+              aiProvider={settings.aiProvider}
+              aiProviders={settings.aiProviders}
+              selectAiProvider={settings.selectAiProvider}
               statusWidgets={settings.statusWidgets}
               handleWidgetsChange={settings.handleWidgetsChange}
               hasBattery={settings.hasBattery}

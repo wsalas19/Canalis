@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
 import { parseCcLayout, parsePanelOrder, type CcLayout, type PanelId } from "../panelOrder";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, emit } from "@tauri-apps/api/event";
@@ -9,6 +9,7 @@ import { useSettingsSync } from "../hooks/useSettingsSync";
 import { hexToHsl } from "../theme";
 import { DEFAULT_DUAL_CLOCK_ZONE } from "../dualClock";
 import type { WidgetConfig, MonitorInfo, MonitorMode } from "./types";
+import { fetchAiProviders, CUSTOM_PROVIDER_ID, type AiProvider } from "../ai/providers";
 
 function saveSetting(key: string, value: string) {
   localStorage.setItem(key, value);
@@ -129,6 +130,13 @@ export function useSettings() {
   const [aiModel, setAiModel] = useState(
     () => localStorage.getItem("nectar-ai-model") || DEFAULT_AI_MODEL
   );
+  // Missing nectar-ai-provider means the pre-registry setup (manual endpoint);
+  // loadAllSettings migrates it to "custom" so this always has a value.
+  const [aiProvider, setAiProvider] = useState(
+    () => localStorage.getItem("nectar-ai-provider") || "custom"
+  );
+  // Provider registry, fetched once when the Settings window opens.
+  const [aiProviders, setAiProviders] = useState<AiProvider[]>([]);
   const [calendarEnabled, setCalendarEnabled] = useState(true);
   const [timerEnabled, setTimerEnabled] = useState(true);
   const [timerSoundEnabled, setTimerSoundEnabled] = useState(true);
@@ -325,6 +333,10 @@ export function useSettings() {
       apply(getVal("nectar-ai-tools-enabled"), setAiToolsEnabled, readBool);
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
+      // Migration for a missing nectar-ai-provider happens in the effect
+      // below, once the provider registry has been fetched.
+      const providerVal = getVal("nectar-ai-provider");
+      apply(providerVal, setAiProvider, (v) => v);
       apply(getVal("nectar-calendar-enabled"), setCalendarEnabled, readBool);
       apply(getVal("nectar-timer-enabled") ?? getVal("nectar-calendar-enabled"), setTimerEnabled, readBool);
       apply(getVal("nectar-timer-sound-enabled"), setTimerSoundEnabled, readBool);
@@ -421,7 +433,7 @@ export function useSettings() {
   // ── Initialize on mount ──
   useEffect(() => {
     loadAllSettings();
-
+    fetchAiProviders().then(setAiProviders);
     isEnabled()
       .then(setAutostart)
       .catch(() => {});
@@ -437,6 +449,52 @@ export function useSettings() {
 
     checkForUpdates(false);
   }, []);
+
+  // ── One-time migration for missing nectar-ai-provider ──
+  // Settings written before the provider registry have no nectar-ai-provider
+  // key. Once the registry is fetched, match the current base URL against a
+  // registered provider; if no match, fall back to Google Gemini only for a
+  // empty/default endpoint, otherwise preserve the endpoint as "custom".
+  // Runs once.
+  const aiProviderMigratedRef = useRef(false);
+  useEffect(() => {
+    if (aiProviderMigratedRef.current || aiProviders.length === 0) return;
+    aiProviderMigratedRef.current = true;
+    if (localStorage.getItem("nectar-ai-provider")) return;
+    const normalize = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
+    const rawBaseUrl = localStorage.getItem("nectar-ai-base-url") || "";
+    const baseUrl = normalize(rawBaseUrl || DEFAULT_AI_BASE_URL);
+    const currentModel =
+      localStorage.getItem("nectar-ai-model") || DEFAULT_AI_MODEL;
+    const matched = aiProviders.find(
+      (p) => p.id !== CUSTOM_PROVIDER_ID && p.baseUrl && normalize(p.baseUrl) === baseUrl
+    );
+    let providerId: string;
+    let model: string;
+    if (matched) {
+      providerId = matched.id;
+      const modelIds = (matched.models ?? []).map((m) => m.id);
+      model = modelIds.includes(currentModel)
+        ? currentModel
+        : (matched.models[0]?.id ?? currentModel);
+    } else if (
+      !rawBaseUrl.trim() ||
+      baseUrl === normalize(DEFAULT_AI_BASE_URL)
+    ) {
+      providerId = "google-gemini";
+      model = DEFAULT_AI_MODEL;
+      const gemini = aiProviders.find((p) => p.id === "google-gemini");
+      saveSetting("nectar-ai-base-url", gemini?.baseUrl ?? DEFAULT_AI_BASE_URL);
+      setAiBaseUrl(gemini?.baseUrl ?? DEFAULT_AI_BASE_URL);
+    } else {
+      // Unknown non-default endpoint: preserve it as a custom provider.
+      providerId = CUSTOM_PROVIDER_ID;
+      model = currentModel;
+    }
+    setAiProvider(providerId);
+    saveSetting("nectar-ai-provider", providerId);
+    saveSetting("nectar-ai-model", model);
+  }, [aiProviders, setAiBaseUrl]);
 
   useEffect(() => {
     const refreshMonitors = () => {
@@ -483,6 +541,7 @@ export function useSettings() {
     "nectar-ai-tools-enabled": setAiToolsEnabled,
     "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
+    "nectar-ai-provider": (v) => setAiProvider(v === null || v === undefined ? "custom" : String(v)),
     "nectar-calendar-enabled": setCalendarEnabled,
     "nectar-timer-enabled": setTimerEnabled,
     "nectar-timer-sound-enabled": setTimerSoundEnabled,
@@ -690,6 +749,27 @@ export function useSettings() {
     const next = value.slice(0, 120);
     setAiModel(next);
     saveSetting("nectar-ai-model", next);
+  };
+
+  const setAiProviderValue = (value: string) => {
+    setAiProvider(value);
+    saveSetting("nectar-ai-provider", value);
+  };
+
+  // Selecting a registered provider syncs the model (keep the current id when
+  // the provider offers it, otherwise use its first model) and its base URL.
+  // "custom" leaves the endpoint and model in the user's hands.
+  const selectAiProvider = (value: string) => {
+    setAiProviderValue(value);
+    if (value === "custom") return;
+    const provider = aiProviders.find((p) => p.id === value);
+    if (!provider) return;
+    if (provider.models.length > 0 && !provider.models.some((m) => m.id === aiModel)) {
+      handleAiModelChange(provider.models[0].id);
+    }
+    if (provider.baseUrl && provider.baseUrl !== aiBaseUrl) {
+      handleAiBaseUrlChange(provider.baseUrl);
+    }
   };
 
   const toggleCalendar = () => {
@@ -1309,6 +1389,9 @@ export function useSettings() {
     handleAiBaseUrlChange,
     aiModel,
     handleAiModelChange,
+    aiProvider,
+    aiProviders,
+    selectAiProvider,
 
     // Widgets
     statusWidgets,

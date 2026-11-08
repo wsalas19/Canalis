@@ -53,9 +53,11 @@ interface ToolEvent {
 
 const BASE_URL_KEY = "nectar-ai-base-url";
 const MODEL_KEY = "nectar-ai-model";
+const PROVIDER_KEY = "nectar-ai-provider";
 const TOOLS_KEY = "nectar-ai-tools-enabled";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_MODEL = "gpt-4o-mini";
+const DEFAULT_PROVIDER = "custom";
 const MAX_INPUT_HEIGHT = 160;
 
 const EMPTY: Message[] = [];
@@ -101,6 +103,11 @@ function ChatWindow() {
   const [showSetup, setShowSetup] = useState(false);
   const [baseUrl, setBaseUrl] = useState(() => readStored(BASE_URL_KEY, DEFAULT_BASE_URL));
   const [model, setModel] = useState(() => readStored(MODEL_KEY, DEFAULT_MODEL));
+  // "custom" keeps the endpoint/model editable in the setup pane; the
+  // provider dropdown in Settings governs everything else.
+  const [providerId, setProviderId] = useState(
+    () => readStored(PROVIDER_KEY, DEFAULT_PROVIDER),
+  );
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -130,8 +137,10 @@ function ChatWindow() {
       .then((settings) => {
         const url = settings?.[BASE_URL_KEY];
         const modelId = settings?.[MODEL_KEY];
+        const providerId = settings?.[PROVIDER_KEY];
         if (typeof url === "string" && url.trim()) setBaseUrl(url);
         if (typeof modelId === "string" && modelId.trim()) setModel(modelId);
+        if (typeof providerId === "string" && providerId) setProviderId(providerId);
         const tools = settings?.[TOOLS_KEY];
         if (tools === true || tools === "true") setToolsEnabled(true);
       })
@@ -144,6 +153,9 @@ function ChatWindow() {
     },
     [MODEL_KEY]: (value) => {
       if (typeof value === "string") setModel(value);
+    },
+    [PROVIDER_KEY]: (value) => {
+      if (typeof value === "string" && value) setProviderId(value);
     },
     [TOOLS_KEY]: (value) => setToolsEnabled(value === true || value === "true"),
   });
@@ -467,6 +479,7 @@ function ChatWindow() {
             <input
               value={baseUrl}
               spellCheck={false}
+              readOnly={providerId !== "custom"}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder={DEFAULT_BASE_URL}
             />
@@ -476,6 +489,7 @@ function ChatWindow() {
             <input
               value={model}
               spellCheck={false}
+              readOnly={providerId !== "custom"}
               onChange={(e) => setModel(e.target.value)}
               placeholder={DEFAULT_MODEL}
             />
