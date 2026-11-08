@@ -127,6 +127,9 @@ export function useSettings() {
   const [aiSystemPrompt, setAiSystemPrompt] = useState(
     () => localStorage.getItem("nectar-ai-system-prompt") || ""
   );
+  const [aiRenderMarkdown, setAiRenderMarkdown] = useState(
+    () => localStorage.getItem("nectar-ai-render-markdown") === "true"
+  );
   const [aiInjectContext, setAiInjectContext] = useState(
     () => localStorage.getItem("nectar-ai-inject-context") === "true"
   );
@@ -338,6 +341,7 @@ export function useSettings() {
       apply(getVal("nectar-assistant-enabled"), setAssistantEnabled, readBool);
       apply(getVal("nectar-ai-tools-enabled"), setAiToolsEnabled, readBool);
       apply(getVal("nectar-ai-system-prompt"), setAiSystemPrompt, (v) => v);
+      apply(getVal("nectar-ai-render-markdown"), setAiRenderMarkdown, readBool);
       apply(getVal("nectar-ai-inject-context"), setAiInjectContext, readBool);
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
@@ -548,6 +552,7 @@ export function useSettings() {
     "nectar-assistant-enabled": setAssistantEnabled,
     "nectar-ai-tools-enabled": setAiToolsEnabled,
     "nectar-ai-system-prompt": (v) => setAiSystemPrompt(v === null || v === undefined ? "" : String(v)),
+    "nectar-ai-render-markdown": setAiRenderMarkdown,
     "nectar-ai-inject-context": setAiInjectContext,
     "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
@@ -752,6 +757,12 @@ export function useSettings() {
   const handleAiSystemPromptChange = (value: string) => {
     setAiSystemPrompt(value);
     saveSetting("nectar-ai-system-prompt", value);
+  };
+
+  const toggleAiRenderMarkdown = () => {
+    const next = !aiRenderMarkdown;
+    setAiRenderMarkdown(next);
+    saveSetting("nectar-ai-render-markdown", String(next));
   };
 
   const toggleAiInjectContext = () => {
@@ -1407,6 +1418,8 @@ export function useSettings() {
     toggleAssistant,
     aiToolsEnabled,
     toggleAiTools,
+    aiRenderMarkdown,
+    toggleAiRenderMarkdown,
     aiSystemPrompt,
     handleAiSystemPromptChange,
     aiInjectContext,

@@ -4,6 +4,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Effect, EffectState } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { marked, Renderer } from "marked";
+import Prism from "prismjs";
 import { KeyRound, Plus, Send, Square, Trash2 } from "lucide-react";
 import { WindowControls } from "./components/WindowControls";
 import { useSettingsSync } from "./hooks/useSettingsSync";
@@ -55,6 +57,7 @@ const BASE_URL_KEY = "nectar-ai-base-url";
 const MODEL_KEY = "nectar-ai-model";
 const PROVIDER_KEY = "nectar-ai-provider";
 const TOOLS_KEY = "nectar-ai-tools-enabled";
+const MARKDOWN_KEY = "nectar-ai-render-markdown";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_MODEL = "gpt-4o-mini";
 const DEFAULT_PROVIDER = "custom";
@@ -62,6 +65,55 @@ const MAX_INPUT_HEIGHT = 160;
 
 const EMPTY: Message[] = [];
 const appWindow = getCurrentWebviewWindow();
+
+// Markdown is opt-in; raw HTML coming from the model is dropped so the
+// rendered output only contains marked-generated tags.
+const mdRenderer = new Renderer();
+mdRenderer.html = () => "";
+marked.use({ renderer: mdRenderer, gfm: true, breaks: true });
+
+function renderMarkdown(text: string): string {
+  try {
+    return marked.parse(text, { async: false }) as string;
+  } catch {
+    return "";
+  }
+}
+
+// Rendered assistant bubble. Markdown/Prism run once per message: callers pass
+// the final HTML after `chat-done`, never the intermediate streaming chunks.
+// Copy buttons are attached to each <pre> here and removed on cleanup so
+// re-renders never leave stale buttons behind.
+function MarkdownBubble({ html, copyLabel }: { html: string; copyLabel: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    Prism.highlightAllUnder(el);
+    el.querySelectorAll("pre").forEach((pre) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chat-code-copy";
+      button.textContent = copyLabel;
+      const onClick = () => {
+        const code = pre.querySelector("code");
+        if (code?.textContent) navigator.clipboard?.writeText(code.textContent).catch(() => {});
+        button.textContent = "✓";
+        window.setTimeout(() => {
+          button.textContent = copyLabel;
+        }, 1200);
+      };
+      button.addEventListener("click", onClick);
+      pre.appendChild(button);
+    });
+    return () => {
+      el.querySelectorAll(".chat-code-copy").forEach((b) => b.remove());
+    };
+  }, [html, copyLabel]);
+
+  return <div ref={ref} className="chat-bubble chat-md" dangerouslySetInnerHTML={{ __html: html }} />;
+}
 
 function newId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -121,6 +173,9 @@ function ChatWindow() {
   const [toolsEnabled, setToolsEnabled] = useState(
     () => localStorage.getItem(TOOLS_KEY) === "true",
   );
+  const [aiRenderMarkdown, setAiRenderMarkdown] = useState(
+    () => localStorage.getItem(MARKDOWN_KEY) === "true",
+  );
   const [toolStatus, setToolStatus] = useState<ToolEvent | null>(null);
 
   const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
@@ -143,6 +198,8 @@ function ChatWindow() {
         if (typeof providerId === "string" && providerId) setProviderId(providerId);
         const tools = settings?.[TOOLS_KEY];
         if (tools === true || tools === "true") setToolsEnabled(true);
+        const markdown = settings?.[MARKDOWN_KEY];
+        if (markdown === true || markdown === "true") setAiRenderMarkdown(true);
       })
       .catch(() => {});
   }, []);
@@ -158,6 +215,7 @@ function ChatWindow() {
       if (typeof value === "string" && value) setProviderId(value);
     },
     [TOOLS_KEY]: (value) => setToolsEnabled(value === true || value === "true"),
+    [MARKDOWN_KEY]: (value) => setAiRenderMarkdown(value === true || value === "true"),
   });
 
   useEffect(() => {
@@ -564,9 +622,20 @@ function ChatWindow() {
               {activeMessages.map((m, index) => {
                 const streamingBubble =
                   streamingId !== null && streamingId === activeId && index === activeMessages.length - 1 && m.role === "assistant";
+                // Markdown runs only on completed assistant messages; while a
+                // message streams we keep plain text so Prism never runs per chunk.
+                const useMarkdown =
+                  aiRenderMarkdown &&
+                  m.role === "assistant" &&
+                  !streamingBubble &&
+                  !m.error;
                 return (
                   <div key={m.id} className={`chat-msg ${m.role}`}>
-                    {m.content && <div className="chat-bubble">{m.content}</div>}
+                    {m.content && useMarkdown ? (
+                      <MarkdownBubble html={renderMarkdown(m.content)} copyLabel={t("chat.copyCode")} />
+                    ) : (
+                      m.content && <div className="chat-bubble">{m.content}</div>
+                    )}
                     {streamingBubble && !m.content && (
                       <div className="chat-bubble typing">
                         <span />

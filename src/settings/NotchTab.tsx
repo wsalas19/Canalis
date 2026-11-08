@@ -111,6 +111,8 @@ interface NotchTabProps {
   toggleAssistant: () => void;
   aiToolsEnabled: boolean;
   toggleAiTools: () => void;
+  aiRenderMarkdown: boolean;
+  toggleAiRenderMarkdown: () => void;
   aiSystemPrompt: string;
   handleAiSystemPromptChange: (value: string) => void;
   aiInjectContext: boolean;
@@ -201,6 +203,8 @@ export function NotchTab({
   toggleAssistant,
   aiToolsEnabled,
   toggleAiTools,
+  aiRenderMarkdown,
+  toggleAiRenderMarkdown,
   aiSystemPrompt,
   handleAiSystemPromptChange,
   aiInjectContext,
@@ -548,9 +552,16 @@ export function NotchTab({
               </label>
             </SettingRow>
 
-            <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={false}>
+            <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={true}>
               <label className="toggle-switch">
                 <input type="checkbox" checked={aiToolsEnabled} onChange={toggleAiTools} />
+                <span className="slider"></span>
+              </label>
+            </SettingRow>
+
+            <SettingRow icon={Wrench} label={t("notch.assistant.renderMarkdown")} desc={t("notch.assistant.renderMarkdown.desc")} divider={false}>
+              <label className="toggle-switch">
+                <input type="checkbox" checked={aiRenderMarkdown} onChange={toggleAiRenderMarkdown} />
                 <span className="slider"></span>
               </label>
             </SettingRow>
