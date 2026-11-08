@@ -53,6 +53,18 @@ interface ToolEvent {
   status: "running" | "done" | "error";
 }
 
+interface ConfirmCall {
+  id: string;
+  name: string;
+  displayName: string;
+  arguments: string;
+}
+
+interface ConfirmEvent {
+  sessionId: string;
+  calls: ConfirmCall[];
+}
+
 const BASE_URL_KEY = "nectar-ai-base-url";
 const MODEL_KEY = "nectar-ai-model";
 const PROVIDER_KEY = "nectar-ai-provider";
@@ -113,6 +125,21 @@ function MarkdownBubble({ html, copyLabel }: { html: string; copyLabel: string }
   }, [html, copyLabel]);
 
   return <div ref={ref} className="chat-bubble chat-md" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+// Short single-line summary of tool arguments for the confirmation card:
+// top-level JSON keys styled as "key: value", truncated.
+function summarizeArguments(raw: string): string {
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const text = Object.entries(parsed)
+      .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
+      .join(" · ");
+    return text.length > 80 ? `${text.slice(0, 77)}…` : text;
+  } catch {
+    return raw.length > 80 ? `${raw.slice(0, 77)}…` : raw;
+  }
 }
 
 function newId(): string {
@@ -177,6 +204,9 @@ function ChatWindow() {
     () => localStorage.getItem(MARKDOWN_KEY) === "true",
   );
   const [toolStatus, setToolStatus] = useState<ToolEvent | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmEvent | null>(null);
+  const [confirmDecisions, setConfirmDecisions] = useState<Record<string, boolean>>({});
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -264,12 +294,20 @@ function ChatWindow() {
         if (!stream || stream.sessionId !== payload.sessionId) return;
         setToolStatus(payload);
       }),
+      listen<ConfirmEvent>("chat-confirm", ({ payload }) => {
+        const stream = streamRef.current;
+        if (!stream || stream.sessionId !== payload.sessionId) return;
+        if (!Array.isArray(payload.calls) || payload.calls.length === 0) return;
+        setPendingConfirmation({ sessionId: payload.sessionId, calls: payload.calls });
+        setConfirmDecisions({});
+      }),
       listen<DoneEvent>("chat-done", ({ payload }) => {
         const stream = streamRef.current;
         const messageId = stream && stream.sessionId === payload.sessionId ? stream.messageId : null;
         streamRef.current = null;
         setStreamingId(null);
         setToolStatus(null);
+        setPendingConfirmation(null);
         if (messageId) {
           const payloadText =
             typeof payload.text === "string" && payload.text
@@ -300,6 +338,7 @@ function ChatWindow() {
         streamRef.current = null;
         setStreamingId(null);
         setToolStatus(null);
+        setPendingConfirmation(null);
         setMessages((prev) => {
           const list = prev[payload.sessionId];
           if (!list) return prev;
@@ -321,6 +360,48 @@ function ChatWindow() {
   const activeMessages = (activeId ? messages[activeId] : undefined) ?? EMPTY;
   const activeSession = sessions.find((s) => s.id === activeId) ?? null;
   const busy = streamingId !== null;
+
+  const confirmVisible =
+    pendingConfirmation !== null &&
+    streamingId === pendingConfirmation.sessionId &&
+    activeId === pendingConfirmation.sessionId;
+  // Buttons lock while the confirm invoke is in flight.
+  const confirmLocked = confirmBusy;
+
+  const decideCall = (id: string, accepted: boolean) => {
+    setConfirmDecisions((prev) => ({ ...prev, [id]: accepted }));
+  };
+
+  const decideAll = (accepted: boolean) => {
+    if (!pendingConfirmation) return;
+    const next: Record<string, boolean> = {};
+    pendingConfirmation.calls.forEach((c) => {
+      next[c.id] = accepted;
+    });
+    setConfirmDecisions(next);
+  };
+
+  // Once every call has a decision, hand the accepted ids to Rust. Omitted or
+  // false ids come back to the model as "User declined.".
+  const allDecided =
+    pendingConfirmation !== null &&
+    pendingConfirmation.calls.length > 0 &&
+    pendingConfirmation.calls.every((c) => confirmDecisions[c.id] !== undefined);
+  useEffect(() => {
+    if (!allDecided || !pendingConfirmation || confirmBusy) return;
+    const acceptedIds = pendingConfirmation.calls
+      .filter((c) => confirmDecisions[c.id])
+      .map((c) => c.id);
+    const sessionId = pendingConfirmation.sessionId;
+    setConfirmBusy(true);
+    invoke("chat_tool_confirm", { sessionId, acceptedIds })
+      .catch(() => {})
+      .finally(() => {
+        setConfirmBusy(false);
+        setPendingConfirmation(null);
+        setConfirmDecisions({});
+      });
+  }, [allDecided, confirmBusy, confirmDecisions, pendingConfirmation]);
 
   const title = useMemo(() => {
     const fromRow = activeSession?.title?.trim();
@@ -360,6 +441,7 @@ function ChatWindow() {
     streamRef.current = { sessionId, messageId };
     setStreamingId(sessionId);
     setToolStatus(null);
+    setPendingConfirmation(null);
     stickRef.current = true;
     try {
       await invoke("chat_send", {
@@ -376,6 +458,7 @@ function ChatWindow() {
       streamRef.current = null;
       setStreamingId(null);
       setToolStatus(null);
+      setPendingConfirmation(null);
       const message = String(e);
       setMessages((prev) => ({
         ...prev,
@@ -418,6 +501,7 @@ function ChatWindow() {
     streamRef.current = null;
     setStreamingId(null);
     setToolStatus(null);
+    setPendingConfirmation(null);
     invoke("chat_cancel", { sessionId }).catch(() => {});
   };
 
@@ -648,6 +732,56 @@ function ChatWindow() {
                         {toolStatus.name} · {t(toolStatus.status === "done" ? "assistant.tool.used" : toolStatus.status === "running" ? "assistant.tool.running" : "assistant.tool.error")}
                       </div>
                     )}
+                    {streamingBubble && confirmVisible && pendingConfirmation && (
+                      <div className="chat-confirm">
+                        <div className="chat-confirm-title">{t("assistant.confirm.title")}</div>
+                        <ul className="chat-confirm-list">
+                          {pendingConfirmation.calls.map((call) => {
+                            const decided = confirmDecisions[call.id] !== undefined;
+                            return (
+                              <li key={call.id} className="chat-confirm-call">
+                                <div className="chat-confirm-info">
+                                  <div className="chat-confirm-name">{call.displayName || call.name}</div>
+                                  <div className="chat-confirm-args">{summarizeArguments(call.arguments)}</div>
+                                </div>
+                                <div className="chat-confirm-actions">
+                                  <button
+                                    className="chat-primary small"
+                                    disabled={confirmLocked || decided}
+                                    onClick={() => decideCall(call.id, true)}
+                                  >
+                                    {t("assistant.confirm.accept")}
+                                  </button>
+                                  <button
+                                    className="chat-ghost small"
+                                    disabled={confirmLocked || decided}
+                                    onClick={() => decideCall(call.id, false)}
+                                  >
+                                    {t("assistant.confirm.decline")}
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <div className="chat-confirm-actions">
+                          <button
+                            className="chat-primary small"
+                            disabled={confirmLocked}
+                            onClick={() => decideAll(true)}
+                          >
+                            {t("assistant.confirm.acceptAll")}
+                          </button>
+                          <button
+                            className="chat-ghost small"
+                            disabled={confirmLocked}
+                            onClick={() => decideAll(false)}
+                          >
+                            {t("assistant.confirm.declineAll")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {m.error && (
                       <div className="chat-error-row">
                         <span className="chat-error">{m.error}</span>
@@ -670,6 +804,7 @@ function ChatWindow() {
                 ref={inputRef}
                 rows={1}
                 value={draft}
+                disabled={pendingConfirmation !== null}
                 placeholder="Message"
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {

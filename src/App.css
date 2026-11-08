@@ -2731,6 +2731,83 @@ img {
     color: var(--nectar-text-muted, rgba(255, 255, 255, 0.4));
 }
 
+.assistant-quick-input:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* Confirmation card: shown while the model awaits tool approval */
+.assistant-confirm {
+    padding: 3px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.assistant-confirm-title {
+    font-size: var(--text-caption-strong);
+    font-weight: 600;
+    color: var(--nectar-text, #fff);
+}
+
+.assistant-confirm-call {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+}
+
+.assistant-confirm-tool {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-caption);
+    color: var(--nectar-text-muted, rgba(255, 255, 255, 0.6));
+}
+
+.assistant-confirm-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.assistant-confirm-all {
+    justify-content: flex-end;
+    margin-top: 2px;
+}
+
+.assistant-confirm-btn {
+    border: none;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-family: inherit;
+    font-size: var(--text-caption-strong);
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.assistant-confirm-btn.accept {
+    background: var(--nectar-accent, rgba(255, 255, 255, 0.16));
+    color: var(--nectar-accent-text, #fff);
+}
+
+.assistant-confirm-btn.accept:hover {
+    filter: brightness(1.1);
+}
+
+.assistant-confirm-btn.decline {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--nectar-text, #fff);
+}
+
+.assistant-confirm-btn.decline:hover {
+    background: var(--nectar-danger, #ff6b6b);
+    color: #fff;
+}
+
 .assistant-send {
     flex-shrink: 0;
     width: 22px;

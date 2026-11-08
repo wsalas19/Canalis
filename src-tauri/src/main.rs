@@ -310,6 +310,7 @@ fn main() {
             ai::ai_clear_key,
             ai::chat_send,
             ai::chat_cancel,
+            ai::chat_tool_confirm,
             ai::chat_sessions,
             ai::chat_session,
             ai::chat_delete_session

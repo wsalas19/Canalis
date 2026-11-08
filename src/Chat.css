@@ -506,6 +506,77 @@ button {
   padding: 2px 8px;
 }
 
+/* Tool confirmation card ------------------------------------------------ */
+
+.chat-confirm {
+  max-width: 78%;
+  margin: 2px 0 6px 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--chat-line);
+  border-left: 3px solid var(--chat-text);
+  border-radius: 10px;
+  background: var(--chat-fill);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+}
+
+.chat-confirm-title {
+  font-size: var(--text-caption-strong);
+  font-weight: 700;
+  color: var(--chat-text);
+}
+
+.chat-confirm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-confirm-call {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.chat-confirm-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-confirm-name {
+  font-size: var(--text-caption-strong);
+  color: var(--chat-text);
+}
+
+.chat-confirm-args {
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
+  font-family: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.chat-primary.small {
+  padding: 3px 10px;
+  font-size: var(--text-caption-strong);
+  border-radius: 7px;
+}
+
 /* Composer ------------------------------------------------------------- */
 
 .chat-composer {

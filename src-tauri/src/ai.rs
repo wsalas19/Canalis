@@ -385,8 +385,20 @@ const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 const TINY_SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
 const URL_SCHEMA: &str = r#"{"type":"object","properties":{"url":{"type":"string","description":"Absolute http:// or https:// URL to fetch"}},"required":["url"],"additionalProperties":false}"#;
+const NAME_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"Application name or executable path"}},"required":["name"],"additionalProperties":false}"#;
+const VOLUME_SCHEMA: &str = r#"{"type":"object","properties":{"volume":{"type":"number","minimum":0,"maximum":100,"description":"Master volume percentage (0-100)"}},"required":["volume"],"additionalProperties":false}"#;
+const BRIGHTNESS_SCHEMA: &str = r#"{"type":"object","properties":{"brightness":{"type":"number","minimum":0,"maximum":100,"description":"Monitor brightness percentage (0-100)"}},"required":["brightness"],"additionalProperties":false}"#;
 
-/// Read-only function tools offered to the model when `enableTools` is set.
+/// Tools that only read information; they run without asking the user.
+const READ_ONLY_TOOLS: &[&str] = &["calendar_summary", "clipboard_text", "system_info", "web_fetch"];
+/// Tools that change the local system; each needs explicit user confirmation.
+const ACTION_TOOLS: &[&str] = &["open_application", "set_volume", "set_brightness", "open_wifi_panel", "open_bluetooth_panel"];
+/// Maximum provider round-trips that may call tools. After that the `tools`
+/// field is stripped so the model must answer in plain text.
+const MAX_TOOL_ROUNDS: u8 = 10;
+
+/// Read-only and human-confirmable action tools offered to the model when
+/// `enableTools` is set.
 fn tools_json() -> serde_json::Value {
     serde_json::json!([
         {
@@ -421,7 +433,82 @@ fn tools_json() -> serde_json::Value {
                 "parameters": URL_SCHEMA,
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_application",
+                "description": "Open a local application by name or executable path. Confirmation is required before it runs.",
+                "parameters": NAME_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_volume",
+                "description": "Set the master volume percentage (0-100). Confirmation is required before it runs.",
+                "parameters": VOLUME_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_brightness",
+                "description": "Set the monitor brightness percentage (0-100). Confirmation is required before it runs.",
+                "parameters": BRIGHTNESS_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_wifi_panel",
+                "description": "Open the Windows Wi-Fi network panel. Confirmation is required before it runs.",
+                "parameters": TINY_SCHEMA,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_bluetooth_panel",
+                "description": "Open the Windows Bluetooth settings. Confirmation is required before it runs.",
+                "parameters": TINY_SCHEMA,
+            },
+        },
     ])
+}
+
+/// A human-readable label for one pending action call, shown in the
+/// `chat-confirm` event so the user can decide without decoding arguments.
+fn action_display_name(name: &str, arguments: &str) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(arguments.trim()).ok();
+    let int_arg = |key: &str| parsed.as_ref().and_then(|v| v.get(key)).and_then(|v| v.as_f64()).map(|f| f.round().clamp(0.0, 100.0) as u32);
+    match name {
+        "open_application" => {
+            let value = int_string(parsed.as_ref(), "name");
+            format!("Open application: {value}")
+        }
+        "set_volume" => match int_arg("volume") {
+            Some(volume) => format!("Set volume to {volume}%"),
+            None => "Set volume".to_string(),
+        },
+        "set_brightness" => match int_arg("brightness") {
+            Some(brightness) => format!("Set brightness to {brightness}%"),
+            None => "Set brightness".to_string(),
+        },
+        "open_wifi_panel" => "Open Wi-Fi panel".to_string(),
+        "open_bluetooth_panel" => "Open Bluetooth settings".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// First string field, or "?" when it is missing or blank.
+fn int_string(value: Option<&serde_json::Value>, key: &str) -> String {
+    value
+        .and_then(|v| v.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("?")
+        .to_string()
 }
 
 // These stay read-only: the first three accept no arguments and nothing is
@@ -688,6 +775,167 @@ fn strip_html(input: &str) -> String {
         last_was_space = false;
     }
     out.trim_end().to_string()
+}
+
+/// Parses a 0-100 integer out of a JSON argument. Never panics: any malformed
+/// payload returns None and the tool reports a model-readable error.
+fn parse_percent(arguments: &str, key: &str) -> Option<u32> {
+    let value = serde_json::from_str::<serde_json::Value>(arguments.trim()).ok()?;
+    let raw = value.get(key)?.as_f64()?;
+    if !raw.is_finite() || raw < -0.5 || raw > 100.5 {
+        return None;
+    }
+    Some(raw.round().clamp(0.0, 100.0) as u32)
+}
+
+/// Result of one action tool: a model-visible string plus whether it visibly
+/// succeeded (drives the `chat-tool` status).
+fn action_result(result: String, ok: bool) -> (String, bool) { (result, ok) }
+
+/// `open_application`: run Canalis' own app launcher with the model-supplied
+/// name (or executable path). Failures are returned as plain error strings.
+async fn tool_open_application(app: &AppHandle, arguments: &str) -> (String, bool) {
+    let name = serde_json::from_str::<serde_json::Value>(arguments.trim())
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
+    let Some(name) = name else {
+        return action_result("open_application needs a \"name\" string.".to_string(), false);
+    };
+    match crate::commands::open_app(app.clone(), name.clone(), None).await {
+        Ok(()) => action_result(format!("Opened {name}."), true),
+        Err(error) => (error, false),
+    }
+}
+
+/// `set_volume`: 0-100 percent on the master endpoint.
+fn tool_set_volume(_app: &AppHandle, arguments: &str) -> (String, bool) {
+    let Some(volume) = parse_percent(arguments, "volume") else {
+        return action_result("set_volume needs a \"volume\" number between 0 and 100.".to_string(), false);
+    };
+    crate::commands::set_volume(volume as f32 / 100.0);
+    action_result(format!("Master volume set to {volume}%."), true)
+}
+
+/// `set_brightness`: 0-100 percent on the primary monitor pipeline.
+fn tool_set_brightness(app: &AppHandle, arguments: &str) -> (String, bool) {
+    let Some(brightness) = parse_percent(arguments, "brightness") else {
+        return action_result("set_brightness needs a \"brightness\" number between 0 and 100.".to_string(), false);
+    };
+    crate::commands::set_brightness(app.clone(), brightness);
+    action_result(format!("Brightness set to {brightness}%."), true)
+}
+
+/// `open_wifi_panel`: opens `ms-availablenetworks:` via the existing settings
+/// opener in `commands.rs`.
+fn tool_open_wifi_panel(_app: &AppHandle, _arguments: &str) -> (String, bool) {
+    crate::commands::open_wifi_settings();
+    action_result("Opened the Wi-Fi network panel.".to_string(), true)
+}
+
+/// `open_bluetooth_panel`: opens `ms-settings:bluetooth` via the existing
+/// settings opener in `commands.rs`.
+fn tool_open_bluetooth_panel(_app: &AppHandle, _arguments: &str) -> (String, bool) {
+    crate::commands::open_bluetooth_settings();
+    action_result("Opened the Bluetooth settings.".to_string(), true)
+}
+
+/// Executes one confirmed action tool. Returns its model-visible result and
+/// whether it succeeded (drives the `chat-tool` status).
+async fn execute_action_tool(app: &AppHandle, name: &str, arguments: &str) -> (String, bool) {
+    match name {
+        "open_application" => tool_open_application(app, arguments).await,
+        "set_volume" => tool_set_volume(app, arguments),
+        "set_brightness" => tool_set_brightness(app, arguments),
+        "open_wifi_panel" => tool_open_wifi_panel(app, arguments),
+        "open_bluetooth_panel" => tool_open_bluetooth_panel(app, arguments),
+        other => (format!("Unknown tool: {other}"), false),
+    }
+}
+
+// --------------------------------------------------------------- HITL confirm
+
+/// One action call pending user confirmation, as `chat-confirm`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmCall {
+    id: String,
+    name: String,
+    display_name: String,
+    arguments: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmEvent {
+    session_id: String,
+    calls: Vec<ConfirmCall>,
+}
+
+/// Session id -> sender that resolves the pending confirmation. `None` inside
+/// the mutex means no confirmation is waiting anywhere right now.
+static CONFIRMATIONS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::sync::oneshot::Sender<Vec<String>>>>> =
+    std::sync::Mutex::new(None);
+
+/// How long the UI may take to answer a confirmation before every pending
+/// call is treated as declined, so the tool loop can never hang forever.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Emits `chat-confirm { sessionId, calls: [{ id, name, displayName,
+/// arguments }] }` and waits for `chat_tool_confirm` (or `chat_cancel`, which
+/// drops the sender and resolves to an empty list, i.e. all declined). An
+/// unanswered prompt eventually times out and declines everything too.
+async fn request_confirmation(app: &AppHandle, session_id: &str, calls: &[ToolCallSpec]) -> Vec<String> {
+    let pending = calls
+        .iter()
+        .map(|tc| ConfirmCall {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+            display_name: action_display_name(&tc.name, &tc.arguments),
+            arguments: tc.arguments.clone(),
+        })
+        .collect::<Vec<_>>();
+    let event = ConfirmEvent { session_id: session_id.to_string(), calls: pending };
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    let registered = CONFIRMATIONS
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.get_or_insert_with(HashMap::new).insert(session_id.to_string(), tx))
+        .is_none();
+    if !registered {
+        // A previous prompt for this session was never answered; decline all.
+        return Vec::new();
+    }
+    let _ = app.emit("chat-confirm", event);
+
+    match tokio::time::timeout(CONFIRM_TIMEOUT, rx).await {
+        Ok(Ok(accepted)) => accepted,
+        // Cancel drops the sender (`Err`), timeout, or a superseded prompt —
+        // every path counts as declined.
+        _ => {
+            if let Ok(mut guard) = CONFIRMATIONS.lock() {
+                if let Some(map) = guard.as_mut() {
+                    map.remove(session_id);
+                }
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Answers the pending confirmation for `session_id`. Only the ids listed in
+/// `accepted_ids` will be executed; everything else in the prompt returns
+/// "User declined." to the model.
+#[tauri::command]
+pub fn chat_tool_confirm(session_id: String, accepted_ids: Vec<String>) -> Result<(), String> {
+    let sender = CONFIRMATIONS
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.get_or_insert_with(HashMap::new).remove(&session_id));
+    sender
+        .ok_or_else(|| "No pending tool confirmation for this session.".to_string())?
+        .send(accepted_ids)
+        .map_err(|_| "The chat request already ended.".to_string())
 }
 
 // ------------------------------------------------------------- streaming
@@ -1170,20 +1418,25 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         return stream_call(app, &client, &endpoint, key, model, &request.session_id, messages, None).await;
     }
 
-    // Tool round-trip. At most two rounds where the model may call tools;
-    // after that the `tools` field is stripped so the next round must answer
-    // in plain text. Network errors still surface as `chat-error`, but tool
+    // Tool round-trip. Up to `MAX_TOOL_ROUNDS` rounds may call tools; after
+    // that the `tools` field is stripped so the next round must answer in
+    // plain text. Network errors still surface as `chat-error`, but tool
     // failures never do — they become result strings the model can read.
+    // Read-only tools run immediately; action tools wait for the user to
+    // confirm them in the UI (`chat-confirm` / `chat_tool_confirm`).
     let mut messages = as_values(&effective);
     let session_id = request.session_id.clone();
-    let mut tools = Some(tools_json());
-    let mut rounds = 0;
+    let mut round: u8 = 0;
     loop {
-        let outcome = stream_call(app, &client, &endpoint, key, model.clone(), &session_id, messages.clone(), tools.clone()).await?;
-        if outcome.tool_calls.is_empty() || tools.is_none() {
+        let tools_enabled = round < MAX_TOOL_ROUNDS;
+        let tools = tools_enabled.then(tools_json);
+        let outcome = stream_call(app, &client, &endpoint, key, model.clone(), &session_id, messages.clone(), tools).await?;
+        // No calls, or the provider ignored that tools were no longer offered:
+        // fall back to the returned text.
+        if !tools_enabled || outcome.tool_calls.is_empty() {
             return Ok(outcome);
         }
-        rounds += 1;
+        round += 1;
 
         let assistant_tool_calls: Vec<serde_json::Value> = outcome
             .tool_calls
@@ -1202,7 +1455,13 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
             "tool_calls": assistant_tool_calls,
         }));
 
-        for tc in &outcome.tool_calls {
+        let is_action = |tc: &ToolCallSpec| ACTION_TOOLS.contains(&tc.name.as_str());
+        let (action_calls, read_only_calls): (Vec<ToolCallSpec>, Vec<ToolCallSpec>) =
+            outcome.tool_calls.clone().into_iter().partition(is_action);
+        debug_assert!(action_calls.iter().chain(read_only_calls.iter()).all(|tc| ACTION_TOOLS.contains(&tc.name.as_str()) || READ_ONLY_TOOLS.contains(&tc.name.as_str())));
+
+        // Read-only run immediately, exactly as before.
+        for tc in &read_only_calls {
             let (result, failed) = match tc.name.as_str() {
                 "calendar_summary" | "clipboard_text" | "system_info" => (execute_tool(app, &tc.name), false),
                 "web_fetch" => (tool_web_fetch(&tc.arguments, &client).await, false),
@@ -1210,19 +1469,34 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
             };
             emit_tool(app, &session_id, &tc.name, "running");
             emit_tool(app, &session_id, &tc.name, if failed { "error" } else { "done" });
-            // Never logged, never mirrored anywhere else: the result may hold
-            // clipboard contents, i.e. secrets.
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": tc.id,
-                "content": trunc_chars(&result, TOOL_RESULT_CHARS).unwrap_or_else(|| "Empty result.".to_string()),
-            }));
+            messages.push(tool_message(&tc.id, &result));
         }
 
-        if rounds >= 2 {
-            tools = None;
+        // Action tools: ask the user first, then run only what was accepted.
+        if !action_calls.is_empty() {
+            let accepted = request_confirmation(app, &session_id, &action_calls).await;
+            for tc in &action_calls {
+                emit_tool(app, &session_id, &tc.name, "running");
+                let (result, ok) = if accepted.iter().any(|id| id == &tc.id) {
+                    execute_action_tool(app, &tc.name, &tc.arguments).await
+                } else {
+                    ("User declined.".to_string(), false)
+                };
+                emit_tool(app, &session_id, &tc.name, if ok { "done" } else { "error" });
+                messages.push(tool_message(&tc.id, &result));
+            }
         }
     }
+}
+
+/// One tool result appended to the conversation. Results may hold clipboard
+/// contents, i.e. secrets: never logged, never mirrored anywhere else.
+fn tool_message(id: &str, result: &str) -> serde_json::Value {
+    serde_json::json!({
+        "role": "tool",
+        "tool_call_id": id,
+        "content": trunc_chars(result, TOOL_RESULT_CHARS).unwrap_or_else(|| "Empty result.".to_string()),
+    })
 }
 
 #[tauri::command]
@@ -1277,6 +1551,13 @@ pub async fn chat_send(app: AppHandle, request: ChatRequest) -> Result<(), Strin
 /// Cancelling a finished or unknown session is a no-op.
 #[tauri::command]
 pub fn chat_cancel(app: AppHandle, session_id: String) {
+    // Drop any pending tool-confirmation prompt so the waiting task resolves
+    // to an empty list (all declined) and exits cleanly instead of hanging.
+    if let Ok(mut guard) = CONFIRMATIONS.lock() {
+        if let Some(pending) = guard.as_mut() {
+            pending.remove(&session_id);
+        }
+    }
     let handle = TASKS.lock().ok().and_then(|mut tasks| tasks.remove(&session_id));
     let Some((_, handle)) = handle else { return };
     if handle.inner().is_finished() {
@@ -1299,6 +1580,46 @@ mod tests {
                 assert_eq!(model.as_deref(), Some("gpt-x"));
             }
             _ => panic!("expected a delta"),
+        }
+    }
+
+    #[test]
+    fn parse_percent_accepts_and_rejects_ranges() {
+        assert_eq!(parse_percent(r#"{"volume":50}"#, "volume"), Some(50));
+        assert_eq!(parse_percent(r#"{"volume":99.4}"#, "volume"), Some(99));
+        assert_eq!(parse_percent(r#"{"volume":0}"#, "volume"), Some(0));
+        assert_eq!(parse_percent(r#"{"volume":100}"#, "volume"), Some(100));
+        assert_eq!(parse_percent(r#"{"volume":100.4}"#, "volume"), Some(100));
+        assert_eq!(parse_percent(r#"{"volume":-1}"#, "volume"), None);
+        assert_eq!(parse_percent(r#"{"volume":101}"#, "volume"), None);
+        assert_eq!(parse_percent(r#"{"volume":"50"}"#, "volume"), None);
+        assert_eq!(parse_percent("{", "volume"), None);
+        assert_eq!(parse_percent(r#"{}"#, "volume"), None);
+    }
+
+    #[test]
+    fn action_display_labels_use_argument_values() {
+        assert_eq!(
+            action_display_name("open_application", r#"{"name":"Notepad"}"#),
+            "Open application: Notepad"
+        );
+        assert_eq!(action_display_name("set_volume", r#"{"volume":30}"#), "Set volume to 30%");
+        assert_eq!(action_display_name("set_brightness", r#"{"brightness":85}"#), "Set brightness to 85%");
+        assert_eq!(action_display_name("open_wifi_panel", "{}"), "Open Wi-Fi panel");
+        assert_eq!(action_display_name("open_bluetooth_panel", "{}"), "Open Bluetooth settings");
+        assert_eq!(action_display_name("set_volume", "{}"), "Set volume");
+        assert_eq!(action_display_name("open_application", "{}"), "Open application: ?");
+    }
+
+    #[test]
+    fn tool_lists_cover_all_registered_tools() {
+        let tools = tools_json();
+        let list = tools.as_array().unwrap();
+        assert_eq!(list.len(), READ_ONLY_TOOLS.len() + ACTION_TOOLS.len());
+        for item in list {
+            let name = item["function"]["name"].as_str().unwrap();
+            assert!(READ_ONLY_TOOLS.contains(&name) || ACTION_TOOLS.contains(&name));
+            assert!(item["function"]["parameters"]["required"].is_null() || item["function"]["parameters"]["required"].is_array());
         }
     }
 

@@ -873,6 +873,10 @@ function AppNotch() {
   const [quickReply, setQuickReply] = useState("");
   const [quickStatus, setQuickStatus] = useState<"idle" | "streaming" | "error">("idle");
   const [quickKeyReady, setQuickKeyReady] = useState<boolean | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    sessionId: string;
+    calls: { id: string; name: string; displayName: string; arguments: string }[];
+  } | null>(null);
   const quickSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -889,11 +893,22 @@ function AppNotch() {
         if (payload.sessionId !== quickSessionRef.current) return;
         setQuickReply((prev) => prev + payload.delta);
       }),
+      listen<{ sessionId: string; calls: { id: string; name: string; displayName: string; arguments: string }[] }>(
+        "chat-confirm",
+        ({ payload }) => {
+          if (payload.sessionId !== quickSessionRef.current) return;
+          setPendingConfirmation({
+            sessionId: payload.sessionId,
+            calls: Array.isArray(payload.calls) ? payload.calls : [],
+          });
+        },
+      ),
       listen<{ sessionId: string; text?: string; message?: string | { role?: string; content?: string } }>("chat-done", ({ payload }) => {
         if (payload.sessionId !== quickSessionRef.current) return;
         quickSessionRef.current = null;
         setQuickSessionId(null);
         setQuickStatus("idle");
+        setPendingConfirmation(null);
         const text =
           typeof payload.text === "string" && payload.text
             ? payload.text
@@ -909,6 +924,7 @@ function AppNotch() {
         quickSessionRef.current = null;
         setQuickSessionId(null);
         setQuickStatus("error");
+        setPendingConfirmation(null);
         setQuickReply(payload.message || "Request failed");
       }),
     ];
@@ -930,6 +946,7 @@ function AppNotch() {
     setQuickReply("");
     setQuickStatus("streaming");
     setQuickSessionId(sessionId);
+    setPendingConfirmation(null);
     quickSessionRef.current = sessionId;
 
     // Endpoint/model/tools mirror the chat window's settings keys.
@@ -973,7 +990,15 @@ function AppNotch() {
     quickSessionRef.current = null;
     setQuickSessionId(null);
     setQuickStatus("idle");
+    setPendingConfirmation(null);
     invoke("chat_cancel", { sessionId }).catch(() => {});
+  };
+
+  const resolveQuickConfirmation = (acceptedIds: string[]) => {
+    const sessionId = pendingConfirmation?.sessionId || quickSessionRef.current;
+    setPendingConfirmation(null);
+    if (!sessionId) return;
+    invoke("chat_tool_confirm", { sessionId, acceptedIds }).catch(() => {});
   };
 
   const refreshNotchMode = () => {
@@ -3004,7 +3029,48 @@ function AppNotch() {
                         </button>
                       </div>
 
-                      {quickReply || quickStatus !== "idle" ? (
+                      {pendingConfirmation ? (
+                        <div className="assistant-confirm">
+                          <div className="assistant-confirm-title">{t("assistant.confirm.title")}</div>
+                          {pendingConfirmation.calls.map((call) => (
+                            <div key={call.id} className="assistant-confirm-call">
+                              <span className="assistant-confirm-tool">{call.displayName || call.name}</span>
+                              <div className="assistant-confirm-actions">
+                                <button
+                                  className="assistant-confirm-btn accept"
+                                  onClick={() => resolveQuickConfirmation([call.id])}
+                                >
+                                  {t("assistant.confirm.accept")}
+                                </button>
+                                <button
+                                  className="assistant-confirm-btn decline"
+                                  onClick={() => resolveQuickConfirmation([])}
+                                >
+                                  {t("assistant.confirm.decline")}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          {pendingConfirmation.calls.length > 1 && (
+                            <div className="assistant-confirm-actions assistant-confirm-all">
+                              <button
+                                className="assistant-confirm-btn accept"
+                                onClick={() =>
+                                  resolveQuickConfirmation(pendingConfirmation.calls.map((c) => c.id))
+                                }
+                              >
+                                {t("assistant.confirm.acceptAll")}
+                              </button>
+                              <button
+                                className="assistant-confirm-btn decline"
+                                onClick={() => resolveQuickConfirmation([])}
+                              >
+                                {t("assistant.confirm.declineAll")}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : quickReply || quickStatus !== "idle" ? (
                         <div
                           className={`assistant-quick-reply${quickStatus === "error" ? " error" : ""}${quickStatus === "streaming" ? " streaming" : ""}`}
                         >
@@ -3045,6 +3111,7 @@ function AppNotch() {
                             className="assistant-quick-input"
                             value={quickQuery}
                             placeholder={t("assistant.quickPlaceholder")}
+                            disabled={pendingConfirmation !== null}
                             onChange={(e) => setQuickQuery(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
