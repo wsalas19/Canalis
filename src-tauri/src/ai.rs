@@ -1387,6 +1387,37 @@ async fn stream_call(
     Ok(Finished { content, model: model_used, tool_calls })
 }
 
+/// Keep the context within an approximate token budget. Tokens are estimated
+/// as `content.chars().count() / 4` per message. The leading system message(s)
+/// and the most recent (last) non-system message are always kept; the oldest
+/// remaining messages are dropped in pairs while the total exceeds `limit`.
+/// System messages plus the latest user message may exceed the limit on their
+/// own — they are never dropped.
+fn truncate_context(messages: &mut Vec<ChatMessage>, limit: u32) {
+    let approx_tokens = |m: &ChatMessage| -> usize { m.content.chars().count() / 4 };
+    loop {
+        let total: usize = messages.iter().map(approx_tokens).sum();
+        if total <= limit as usize {
+            return;
+        }
+        // Index of the first non-system message; leading system messages stay.
+        let first = match messages.iter().position(|m| m.role != "system") {
+            Some(index) => index,
+            None => return,
+        };
+        let remaining = messages.len() - first;
+        if remaining <= 1 {
+            // Only the latest message (the user's current question) would be
+            // left — keep it even if it alone exceeds the limit.
+            return;
+        }
+        // Drop two at a time (a user/assistant pair) while at least one
+        // non-system message remains after them; otherwise drop one.
+        let drop = if remaining >= 3 { 2 } else { 1 };
+        messages.drain(first..first + drop);
+    }
+}
+
 async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) -> Result<Finished, String> {
     let endpoint = endpoint_for(&request.base_url)?;
     let model = request.model.trim().to_string();
@@ -1402,7 +1433,7 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
     // Injected system/context message is read fresh from settings on every
     // request and is never persisted with the session.
     let system_message = system_context_message(app);
-    let effective: Vec<ChatMessage> = match system_message {
+    let mut effective: Vec<ChatMessage> = match system_message {
         Some(system) => {
             let mut messages = Vec::with_capacity(request.messages.len() + 1);
             messages.push(system);
@@ -1411,6 +1442,12 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         }
         None => request.messages.clone(),
     };
+
+    // Drop the oldest non-system messages when the approximate token budget
+    // (`nectar-ai-context-limit`, 0 = unlimited) would be exceeded.
+    if let Some(limit) = crate::utils::get_setting_u32(app, "nectar-ai-context-limit").filter(|l| *l > 0) {
+        truncate_context(&mut effective, limit);
+    }
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))

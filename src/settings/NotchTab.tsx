@@ -117,6 +117,8 @@ interface NotchTabProps {
   handleAiSystemPromptChange: (value: string) => void;
   aiInjectContext: boolean;
   toggleAiInjectContext: () => void;
+  aiContextLimit: string;
+  handleAiContextLimitChange: (value: string) => void;
   aiBaseUrl: string;
   handleAiBaseUrlChange: (value: string) => void;
   aiModel: string;
@@ -209,6 +211,8 @@ export function NotchTab({
   handleAiSystemPromptChange,
   aiInjectContext,
   toggleAiInjectContext,
+  aiContextLimit,
+  handleAiContextLimitChange,
   aiBaseUrl,
   handleAiBaseUrlChange,
   aiModel,
@@ -550,6 +554,19 @@ export function NotchTab({
                 <input type="checkbox" checked={aiInjectContext} onChange={toggleAiInjectContext} />
                 <span className="slider"></span>
               </label>
+            </SettingRow>
+
+            <SettingRow icon={Wrench} label={t("notch.assistant.contextLimit")} desc={t("notch.assistant.contextLimit.desc")} divider={true}>
+              <div className="font-input-row assistant-field-row">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={aiContextLimit}
+                  placeholder="0"
+                  spellCheck={false}
+                  onChange={(e) => handleAiContextLimitChange(e.target.value)}
+                />
+              </div>
             </SettingRow>
 
             <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={true}>

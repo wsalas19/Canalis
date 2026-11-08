@@ -519,6 +519,12 @@ pub fn get_setting_str(_app: &tauri::AppHandle, key: &str) -> Option<String> {
     guard.get(key)?.as_str().map(|s| s.to_string())
 }
 
+/// Read any u32 value from the settings cache. Returns None when the key is
+/// absent or its stored string does not parse as a u32.
+pub fn get_setting_u32(_app: &tauri::AppHandle, key: &str) -> Option<u32> {
+    get_setting_str(_app, key).and_then(|s| s.parse::<u32>().ok())
+}
+
 /// Read any boolean value from the settings cache. Returns false when the key is absent.
 pub fn get_setting_bool(_app: &tauri::AppHandle, key: &str) -> bool {
     let cache = crate::state::SETTINGS_CACHE.get();

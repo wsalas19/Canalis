@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { marked, Renderer } from "marked";
 import Prism from "prismjs";
-import { KeyRound, Plus, Send, Square, Trash2 } from "lucide-react";
+import { KeyRound, Plus, Search, Send, Square, Trash2 } from "lucide-react";
 import { WindowControls } from "./components/WindowControls";
 import { useSettingsSync } from "./hooks/useSettingsSync";
 import { useT } from "./i18n";
@@ -207,6 +207,17 @@ function ChatWindow() {
   const [setupError, setSetupError] = useState<string | null>(null);
 
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [sessionSearch, setSessionSearch] = useState("");
+  // Sidebar search: match on title or last message, case-insensitive.
+  const query = sessionSearch.trim().toLowerCase();
+  const filteredSessions =
+    query === ""
+      ? sessions
+      : sessions.filter(
+          (s) =>
+            (s.title || "").toLowerCase().includes(query) ||
+            (s.lastMessage || "").toLowerCase().includes(query),
+        );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [draft, setDraft] = useState("");
@@ -718,8 +729,18 @@ function ChatWindow() {
         <div className="chat-body">
           <aside className="chat-sidebar">
             <div className="chat-label">Chats</div>
+            <div className="chat-session-search">
+              <Search size={12} />
+              <input
+                type="text"
+                placeholder={t("assistant.searchPlaceholder")}
+                value={sessionSearch}
+                onChange={(e) => setSessionSearch(e.target.value)}
+                spellCheck={false}
+              />
+            </div>
             <ul className="chat-sessions">
-              {sessions.map((s) => (
+              {filteredSessions.map((s) => (
                 <li key={s.id} className={s.id === activeId ? "active" : ""}>
                   <button className="chat-session" onClick={() => openSession(s.id)}>
                     <span className="chat-session-title">
@@ -734,6 +755,9 @@ function ChatWindow() {
                 </li>
               ))}
               {sessions.length === 0 && <li className="chat-muted">No chats</li>}
+              {sessions.length > 0 && filteredSessions.length === 0 && (
+                <li className="chat-muted">{t("assistant.noSearchResults")}</li>
+              )}
             </ul>
           </aside>
 

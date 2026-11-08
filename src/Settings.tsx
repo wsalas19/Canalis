@@ -265,6 +265,8 @@ function SettingsApp() {
               handleAiSystemPromptChange={settings.handleAiSystemPromptChange}
               aiInjectContext={settings.aiInjectContext}
               toggleAiInjectContext={settings.toggleAiInjectContext}
+              aiContextLimit={settings.aiContextLimit}
+              handleAiContextLimitChange={settings.handleAiContextLimitChange}
               aiBaseUrl={settings.aiBaseUrl}
               handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
               aiModel={settings.aiModel}

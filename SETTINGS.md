@@ -99,6 +99,7 @@ Opt-in AI chat. The notch shows a satellite panel (latest reply + recent session
 | `nectar-ai-model` | string | `"gemini-1.5-flash-latest"` | Model id sent with every chat request (`DEFAULT_AI_MODEL` in `src/settings/useSettings.ts`). Synced automatically when a registered provider/model is chosen; for `custom` it is edited manually. Empty string falls back to the default. |
 | `nectar-ai-system-prompt` | string | `""` | Optional system prompt composed (in Rust) as the system message of every assistant request while the assistant is enabled. Empty string means no system message is injected. Not persisted with the chat sessions. |
 | `nectar-ai-inject-context` | `"true"` / `"false"` | `"false"` | When `"true"`, every assistant request also gets a context block (appended to the system message) holding the active window title and the current clipboard text, trimmed to 1000 characters. Opt-in: stays off unless `"true"`. |
+| `nectar-ai-context-limit` | string (numeric, "0"–"999999") | `"0"` | Approximate token budget for assistant context truncation. Tokens are estimated as `content.chars().count() / 4` per message. Before a request is sent, oldest user/assistant messages are dropped (in pairs) while the estimated total exceeds the limit; leading system message(s) and the most recent user message are always kept, even when they alone exceed the limit. `"0"` means unlimited (no truncation). |
 
 The API key is **not** a setting: it is stored in Windows Credential Manager under the service name `Canalis AI` and is only written by the `ai_set_key` command.
 

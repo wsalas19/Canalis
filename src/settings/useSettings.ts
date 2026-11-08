@@ -133,6 +133,10 @@ export function useSettings() {
   const [aiInjectContext, setAiInjectContext] = useState(
     () => localStorage.getItem("nectar-ai-inject-context") === "true"
   );
+  // Approximate token budget for assistant context truncation; "0" = unlimited.
+  const [aiContextLimit, setAiContextLimit] = useState(
+    () => localStorage.getItem("nectar-ai-context-limit") || "0"
+  );
   const [aiBaseUrl, setAiBaseUrl] = useState(
     () => localStorage.getItem("nectar-ai-base-url") || DEFAULT_AI_BASE_URL
   );
@@ -343,6 +347,7 @@ export function useSettings() {
       apply(getVal("nectar-ai-system-prompt"), setAiSystemPrompt, (v) => v);
       apply(getVal("nectar-ai-render-markdown"), setAiRenderMarkdown, readBool);
       apply(getVal("nectar-ai-inject-context"), setAiInjectContext, readBool);
+      apply(getVal("nectar-ai-context-limit"), setAiContextLimit, (v) => v || "0");
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
       // Migration for a missing nectar-ai-provider happens in the effect
@@ -554,6 +559,7 @@ export function useSettings() {
     "nectar-ai-system-prompt": (v) => setAiSystemPrompt(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-render-markdown": setAiRenderMarkdown,
     "nectar-ai-inject-context": setAiInjectContext,
+    "nectar-ai-context-limit": (v) => setAiContextLimit(v === null || v === undefined ? "0" : String(v)),
     "nectar-ai-base-url": (v) => setAiBaseUrl(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-model": (v) => setAiModel(v === null || v === undefined ? "" : String(v)),
     "nectar-ai-provider": (v) => setAiProvider(v === null || v === undefined ? "custom" : String(v)),
@@ -782,6 +788,14 @@ export function useSettings() {
     const next = value.slice(0, 120);
     setAiModel(next);
     saveSetting("nectar-ai-model", next);
+  };
+
+  // Numeric-only, at most 6 digits; empty string means "unlimited" (0).
+  const handleAiContextLimitChange = (value: string) => {
+    const cleaned = value.replace(/[^0-9]/g, "").slice(0, 6).replace(/^0+(?=\d)/, "");
+    const next = cleaned === "" ? "0" : cleaned;
+    setAiContextLimit(next);
+    saveSetting("nectar-ai-context-limit", next);
   };
 
   const setAiProviderValue = (value: string) => {
@@ -1424,6 +1438,8 @@ export function useSettings() {
     handleAiSystemPromptChange,
     aiInjectContext,
     toggleAiInjectContext,
+    aiContextLimit,
+    handleAiContextLimitChange,
     aiBaseUrl,
     handleAiBaseUrlChange,
     aiModel,
