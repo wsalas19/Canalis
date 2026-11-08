@@ -187,20 +187,32 @@ struct ErrorEvent {
     message: String,
 }
 
-/// Progress of one tool call, as `chat-tool`. Never carries arguments,
-/// results or secrets — only the tool's public name and a status.
+/// Progress of one tool call, as `chat-tool`. Arguments and secrets never
+/// leave this module; `preview` is a short readable result (≤200 chars) once
+/// the call is done or failed.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ToolEvent {
     session_id: String,
+    /// Stable id from the provider, when one was delivered.
+    call_id: Option<String>,
     name: String,
     status: String,
+    preview: Option<String>,
 }
 
-fn emit_tool(app: &AppHandle, session_id: &str, name: &str, status: &str) {
+const TOOL_PREVIEW_CHARS: usize = 200;
+
+fn emit_tool(app: &AppHandle, session_id: &str, call_id: Option<&str>, name: &str, status: &str, preview: Option<&str>) {
     let _ = app.emit(
         "chat-tool",
-        ToolEvent { session_id: session_id.to_string(), name: name.to_string(), status: status.to_string() },
+        ToolEvent {
+            session_id: session_id.to_string(),
+            call_id: call_id.map(str::to_string),
+            name: name.to_string(),
+            status: status.to_string(),
+            preview: preview.and_then(|p| trunc_chars(p, TOOL_PREVIEW_CHARS)),
+        },
     );
 }
 
@@ -1467,8 +1479,8 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
                 "web_fetch" => (tool_web_fetch(&tc.arguments, &client).await, false),
                 other => (format!("Unknown tool: {other}"), true),
             };
-            emit_tool(app, &session_id, &tc.name, "running");
-            emit_tool(app, &session_id, &tc.name, if failed { "error" } else { "done" });
+            emit_tool(app, &session_id, Some(&tc.id), &tc.name, "running", None);
+            emit_tool(app, &session_id, Some(&tc.id), &tc.name, if failed { "error" } else { "done" }, Some(&result));
             messages.push(tool_message(&tc.id, &result));
         }
 
@@ -1476,13 +1488,13 @@ async fn run_chat_with_key(app: &AppHandle, request: &ChatRequest, key: &str) ->
         if !action_calls.is_empty() {
             let accepted = request_confirmation(app, &session_id, &action_calls).await;
             for tc in &action_calls {
-                emit_tool(app, &session_id, &tc.name, "running");
+                emit_tool(app, &session_id, Some(&tc.id), &tc.name, "running", None);
                 let (result, ok) = if accepted.iter().any(|id| id == &tc.id) {
                     execute_action_tool(app, &tc.name, &tc.arguments).await
                 } else {
                     ("User declined.".to_string(), false)
                 };
-                emit_tool(app, &session_id, &tc.name, if ok { "done" } else { "error" });
+                emit_tool(app, &session_id, Some(&tc.id), &tc.name, if ok { "done" } else { "error" }, Some(&result));
                 messages.push(tool_message(&tc.id, &result));
             }
         }

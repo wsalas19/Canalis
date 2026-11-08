@@ -49,8 +49,10 @@ interface ErrorEvent {
 
 interface ToolEvent {
   sessionId: string;
+  callId: string | null;
   name: string;
   status: "running" | "done" | "error";
+  preview: string | null;
 }
 
 interface ConfirmCall {
@@ -176,6 +178,19 @@ function toChatMessages(list: Message[]): { role: Role; content: string }[] {
   return list.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content }));
 }
 
+// Human-readable name for a tool the model called.
+const TOOL_NAMES: Record<string, string> = {
+  calendar_summary: "Calendar",
+  clipboard_text: "Clipboard",
+  system_info: "System info",
+  web_fetch: "Web fetch",
+  open_application: "Open application",
+  set_volume: "Set volume",
+  set_brightness: "Set brightness",
+  open_wifi_panel: "Wi-Fi panel",
+  open_bluetooth_panel: "Bluetooth",
+};
+
 function ChatWindow() {
   const t = useT();
   const [keyReady, setKeyReady] = useState<boolean | null>(null);
@@ -204,6 +219,8 @@ function ChatWindow() {
     () => localStorage.getItem(MARKDOWN_KEY) === "true",
   );
   const [toolStatus, setToolStatus] = useState<ToolEvent | null>(null);
+  const [toolCards, setToolCards] = useState<Record<string, ToolEvent[]>>({});
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmEvent | null>(null);
   const [confirmDecisions, setConfirmDecisions] = useState<Record<string, boolean>>({});
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -293,6 +310,33 @@ function ChatWindow() {
         const stream = streamRef.current;
         if (!stream || stream.sessionId !== payload.sessionId) return;
         setToolStatus(payload);
+        // Append on first sight, then update in place. A card is identified by
+        // call_id when the provider delivered one, else by (name, running)
+        // first-match: the running event arrives before the final one for the
+        // same call, so it marks the slot the result lands in.
+        setToolCards((prev) => {
+          const list = prev[payload.sessionId] ?? [];
+          const index = list.findIndex((e) =>
+            payload.callId
+              ? e.callId === payload.callId || (!e.callId && e.name === payload.name && e.status === "running")
+              : e.callId === null && e.name === payload.name && e.status === "running",
+          );
+          const next =
+            index >= 0
+              ? list.map((e, i) => (i === index ? payload : e))
+              : [...list, payload];
+          return { ...prev, [payload.sessionId]: next };
+        });
+        // A fresh running event resets that card's expansion.
+        if (payload.status === "running") {
+          setExpandedTools((prev) => {
+            const key = `${payload.sessionId}:${payload.callId ?? payload.name}`;
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
       }),
       listen<ConfirmEvent>("chat-confirm", ({ payload }) => {
         const stream = streamRef.current;
@@ -559,6 +603,12 @@ function ChatWindow() {
       delete next[id];
       return next;
     });
+    setToolCards((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (activeId === id) {
       setActiveId(null);
       setDraft("");
@@ -728,8 +778,34 @@ function ChatWindow() {
                       </div>
                     )}
                     {streamingBubble && toolStatus && (
-                      <div className="chat-tool-status">
-                        {toolStatus.name} · {t(toolStatus.status === "done" ? "assistant.tool.used" : toolStatus.status === "running" ? "assistant.tool.running" : "assistant.tool.error")}
+                      <div className="chat-tool-stack">
+                        {(toolCards[streamingId] ?? []).length === 0 && toolStatus && (
+                          <div className="chat-tool-status">
+                            {toolStatus.name} · {t(toolStatus.status === "done" ? "assistant.tool.used" : toolStatus.status === "running" ? "assistant.tool.running" : "assistant.tool.error")}
+                          </div>
+                        )}
+                        {(toolCards[streamingId] ?? []).map((event, i) => {
+                          const key = `${event.callId ?? event.name}-${i}`;
+                          const expanded = expandedTools[key] === true;
+                          const badge =
+                            event.status === "done" ? t("assistant.tool.used") : event.status === "running" ? t("assistant.tool.running") : t("assistant.tool.error");
+                          return (
+                            <div key={key} className={`chat-tool-card ${event.status} ${expanded ? "chat-tool-card-expanded" : ""}`}>
+                              <button
+                                type="button"
+                                className="chat-tool-card-header"
+                                onClick={() => setExpandedTools((prev) => ({ ...prev, [key]: !expanded }))}
+                              >
+                                <span className="chat-tool-card-name">{TOOL_NAMES[event.name] ?? event.name}</span>
+                                <span className={`chat-tool-card-badge ${event.status}`}>{badge}</span>
+                                <span className="chat-tool-card-toggle" aria-hidden>{expanded ? "▾" : "▸"}</span>
+                              </button>
+                              {event.preview && (
+                                <div className="chat-tool-card-body">{event.preview}</div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     {streamingBubble && confirmVisible && pendingConfirmation && (

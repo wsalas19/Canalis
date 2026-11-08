@@ -476,6 +476,100 @@ button {
   text-overflow: ellipsis;
 }
 
+/* Tool result cards ------------------------------------------------------ */
+
+.chat-tool-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 78%;
+  margin: 2px 0 6px 2px;
+}
+
+.chat-tool-card {
+  border: 1px solid var(--chat-line);
+  border-radius: 9px;
+  background: var(--chat-fill);
+  overflow: hidden;
+}
+
+.chat-tool-card.error {
+  border-left: 3px solid var(--chat-danger);
+}
+
+.chat-tool-card-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 9px;
+  border: none;
+  background: transparent;
+  color: var(--chat-text);
+  font-size: var(--text-caption-strong);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-tool-card-header:hover {
+  background: var(--chat-fill);
+}
+
+.chat-tool-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 700;
+}
+
+.chat-tool-card-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
+}
+
+.chat-tool-card-badge.running {
+  color: var(--chat-muted);
+}
+
+.chat-tool-card-badge.done {
+  color: var(--chat-ok, var(--chat-text));
+}
+
+.chat-tool-card-badge.error {
+  color: var(--chat-danger);
+}
+
+.chat-tool-card-toggle {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
+}
+
+.chat-tool-card-body {
+  padding: 0 9px 7px 9px;
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* Collapsed: ~3 lines. Expanded turns the clamp off. */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.chat-tool-card-expanded .chat-tool-card-body {
+  -webkit-line-clamp: unset;
+  cursor: default;
+}
+
 .chat-error {
   min-width: 0;
   font-size: var(--text-caption-strong);
