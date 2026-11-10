@@ -63,10 +63,31 @@ fn provider_stored_key(provider_id: &str) -> Option<String> {
 /// selected provider's own credential so a single key cannot make two
 /// providers look connected (and so disconnecting one cannot disconnect the
 /// other). Safe to call repeatedly: it is a no-op when no legacy key exists.
+/// Provider that owned the legacy single key, inferred from the stored base
+/// URL (the pre-registry configuration). Empty/default Gemini URL → Gemini;
+/// unknown non-empty URL → custom.
+fn legacy_provider_id_from(base_url: &str, providers: &[AiProvider]) -> String {
+    let normalize = |value: &str| value.trim().trim_end_matches('/').to_lowercase();
+    let base = normalize(base_url);
+    if base.is_empty() {
+        return "google-gemini".to_string();
+    }
+    providers
+        .iter()
+        .find(|p| !p.base_url.is_empty() && normalize(&p.base_url) == base)
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| "custom".to_string())
+}
+
+fn legacy_provider_id(app: &tauri::AppHandle) -> String {
+    let base = crate::utils::get_setting_str(app, "nectar-ai-base-url").unwrap_or_default();
+    let providers = ai_providers().unwrap_or_default();
+    legacy_provider_id_from(&base, &providers)
+}
+
 fn migrate_legacy_key(app: &tauri::AppHandle) {
     let Some(legacy) = legacy_stored_key() else { return };
-    let selected = crate::utils::get_setting_str(app, "nectar-ai-provider")
-        .unwrap_or_else(|| "google-gemini".to_string());
+    let selected = legacy_provider_id(app);
 
     // Ollama is keyless; do not attach an unrelated legacy key to it.
     if selected == "ollama" {
@@ -91,6 +112,12 @@ fn migrate_legacy_key(app: &tauri::AppHandle) {
             }
         }
     }
+}
+
+/// Startup entry point: runs the legacy-key migration before any window or
+/// frontend can change the configured base URL or provider.
+pub fn migrate_legacy_key_on_startup(app: &tauri::AppHandle) {
+    migrate_legacy_key(app);
 }
 
 /// Key for one provider: its own credential first, then the legacy single key.
@@ -1909,6 +1936,48 @@ pub fn chat_cancel(app: AppHandle, session_id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn provider(id: &str, base_url: &str) -> AiProvider {
+        AiProvider {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            base_url: base_url.to_string(),
+            api_key_url: None,
+            requires_api_key: true,
+            models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_provider_id_infers_from_base_url() {
+        let providers = vec![
+            provider("google-gemini", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+            provider("openai", "https://api.openai.com/v1"),
+            provider("openrouter", "https://openrouter.ai/api/v1"),
+            provider("ollama", "http://localhost:11434/v1"),
+        ];
+        // Empty URL → Gemini (the pre-registry default).
+        assert_eq!(legacy_provider_id_from("", &providers), "google-gemini");
+        assert_eq!(legacy_provider_id_from("   ", &providers), "google-gemini");
+        // Gemini default URL, with/without trailing slash, uppercase.
+        assert_eq!(
+            legacy_provider_id_from("https://generativelanguage.googleapis.com/v1beta/openai/", &providers),
+            "google-gemini"
+        );
+        assert_eq!(
+            legacy_provider_id_from("https://generativelanguage.googleapis.com/v1beta/openai", &providers),
+            "google-gemini"
+        );
+        assert_eq!(
+            legacy_provider_id_from("HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM/V1BETA/OPENAI/", &providers),
+            "google-gemini"
+        );
+        // Known registry base URLs map to their providers.
+        assert_eq!(legacy_provider_id_from("https://api.openai.com/v1", &providers), "openai");
+        assert_eq!(legacy_provider_id_from("https://openrouter.ai/api/v1/", &providers), "openrouter");
+        // Unknown non-empty URL → custom.
+        assert_eq!(legacy_provider_id_from("http://localhost:1234/v1", &providers), "custom");
+    }
 
     #[test]
     fn parses_delta_and_ignores_unknown_fields() {

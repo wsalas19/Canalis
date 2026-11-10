@@ -103,7 +103,7 @@ Opt-in AI chat. The notch shows a satellite panel (latest reply + recent session
 
 API keys are **not** settings. They live in Windows Credential Manager under the service name `Canalis AI`, one credential per connected provider with account `provider:<provider-id>` (for example `provider:openrouter`, `provider:google-gemini`).
 
-Pre-registry installs used the single account `api-key`; it is still read as a fallback for `google-gemini` and `custom`, so existing installs keep working. On first run after upgrading, a legacy `api-key` entry is migrated once into the selected provider's `provider:<id>` credential and then removed; this keeps disconnecting one provider from affecting another.
+Pre-registry installs used the single account `api-key`; it is still read as a fallback for `google-gemini` and `custom`, so existing installs keep working. On first run after upgrading, at startup (before any window can change the configuration), a legacy `api-key` entry is migrated once into the `provider:<id>` credential of the provider matching the stored `nectar-ai-base-url`, and then removed; this keeps disconnecting one provider from affecting another.
 
 Settings → Assistant is the connection UI. Connecting writes `ai_set_provider_key`; disconnecting calls `ai_clear_provider_key`; `ai_connected_providers` reports the connected ids. The legacy `ai_set_key` / `ai_clear_key` commands still write/clear the old `api-key` entry.
 

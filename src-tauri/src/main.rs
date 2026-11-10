@@ -335,6 +335,7 @@ fn main() {
             }
 
             crate::utils::init_settings_cache(app.handle());
+            crate::ai::migrate_legacy_key_on_startup(app.handle());
 
             #[cfg(not(debug_assertions))]
             std::thread::spawn(crate::uninstall_registry::heal_uninstall_registration);
