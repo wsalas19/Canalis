@@ -37,12 +37,85 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 // ---------------------------------------------------------------- keyring
 
-fn entry() -> Result<keyring::Entry, String> {
+fn legacy_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| "Windows Credential Manager is unavailable.".to_string())
 }
 
-fn stored_key() -> Option<String> {
-    entry().ok()?.get_password().ok()
+/// Keyring account for one provider's key, e.g. `provider:openai`.
+fn provider_user(provider_id: &str) -> String {
+    format!("provider:{provider_id}")
+}
+
+fn provider_entry(provider_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &provider_user(provider_id))
+        .map_err(|_| "Windows Credential Manager is unavailable.".to_string())
+}
+
+fn legacy_stored_key() -> Option<String> {
+    legacy_entry().ok()?.get_password().ok()
+}
+
+/// Key for one provider: its own credential first, then the legacy single key.
+/// Pre-registry installs stored one key; it belonged to Google Gemini by
+/// default, and Custom endpoints used it too.
+fn stored_key_for(provider_id: &str) -> Option<String> {
+    if let Ok(entry) = provider_entry(provider_id) {
+        if let Ok(key) = entry.get_password() {
+            return Some(key);
+        }
+    }
+    if provider_id == "google-gemini" || provider_id == "custom" {
+        return legacy_stored_key();
+    }
+    None
+}
+
+/// Pre-registry installs kept one key under `api-key`. When the user's
+/// configured provider has no own credential, treat that legacy key as theirs;
+/// this matters after the provider migration maps an old base URL to a
+/// registered id.
+fn selected_legacy_key(app: &tauri::AppHandle, provider_id: &str) -> Option<String> {
+    let selected = crate::utils::get_setting_str(app, "nectar-ai-provider")?;
+    if selected != provider_id {
+        return None;
+    }
+    legacy_stored_key()
+}
+
+/// `requiresApiKey` from the registry; unknown ids conservatively require one.
+fn provider_requires_api_key(provider_id: &str) -> bool {
+    ai_providers()
+        .ok()
+        .and_then(|list| list.into_iter().find(|p| p.id == provider_id))
+        .map(|p| p.requires_api_key)
+        .unwrap_or(true)
+}
+
+/// Providers that look connected, in registry order. Keyed providers need a
+/// stored key; keyless ones (ollama, custom) count only when the user actually
+/// selected them (and, for custom, set a base URL) or stored a key anyway — a
+/// fresh install must not look connected just because Ollama needs no key.
+fn connected_provider_ids(app: &tauri::AppHandle) -> Vec<String> {
+    let Ok(list) = ai_providers() else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter(|provider| {
+            if provider.requires_api_key {
+                stored_key_for(&provider.id).is_some()
+                    || selected_legacy_key(app, &provider.id).is_some()
+            } else {
+                stored_key_for(&provider.id).is_some()
+                    || (crate::utils::get_setting_str(app, "nectar-ai-provider").as_deref() == Some(provider.id.as_str())
+                        && (provider.id != "custom" || crate::utils::get_setting_str(app, "nectar-ai-base-url").map(|u| !u.trim().is_empty()).unwrap_or(false)))
+            }
+        })
+        .map(|provider| provider.id)
+        .collect()
+}
+
+fn emit_connections_changed(app: &AppHandle) {
+    let _ = app.emit("ai-connections-changed", ());
 }
 
 // ---------------------------------------------------------------- providers
@@ -84,32 +157,114 @@ pub fn ai_providers() -> Result<Vec<AiProvider>, String> {
 }
 
 #[tauri::command]
-pub fn ai_key_status() -> bool {
-    stored_key().is_some()
+pub fn ai_key_status(app: AppHandle) -> bool {
+    !connected_provider_ids(&app).is_empty()
 }
 
 #[tauri::command]
-pub fn ai_set_key(key: String) -> Result<(), String> {
+pub fn ai_connected_providers(app: AppHandle) -> Vec<String> {
+    connected_provider_ids(&app)
+}
+
+/// Legacy command: writes the pre-registry `api-key` entry, which still acts as
+/// the key for `google-gemini` and `custom` when they have no own credential.
+#[tauri::command]
+pub fn ai_set_key(app: AppHandle, key: String) -> Result<(), String> {
     let key = key.trim().to_string();
     if key.is_empty() {
         return Err("Enter an API key.".to_string());
     }
-    entry()?
+    let result = legacy_entry()?
         .set_password(&key)
-        .map_err(|_| "Couldn't save the key to Windows Credential Manager.".to_string())
+        .map_err(|_| "Couldn't save the key to Windows Credential Manager.".to_string());
+    if result.is_ok() {
+        emit_connections_changed(&app);
+    }
+    result
 }
 
+/// Legacy command: clears the pre-registry `api-key` entry.
 #[tauri::command]
-pub fn ai_clear_key() -> Result<(), String> {
-    let entry = entry()?;
+pub fn ai_clear_key(app: AppHandle) -> Result<(), String> {
+    let entry = legacy_entry()?;
     // Deleting a credential that is not there returns an error; treat "not
     // stored" as success so the button is idempotent.
     if entry.get_password().is_err() {
         return Ok(());
     }
-    entry
+    let result = entry
         .delete_credential()
-        .map_err(|_| "Couldn't remove the key from Windows Credential Manager.".to_string())
+        .map_err(|_| "Couldn't remove the key from Windows Credential Manager.".to_string());
+    if result.is_ok() {
+        emit_connections_changed(&app);
+    }
+    result
+}
+
+/// Stores the key for one provider. Keyless providers accept (and store) an
+/// empty key as "no key" instead of erroring.
+#[tauri::command]
+pub fn ai_set_provider_key(app: AppHandle, provider_id: String, key: String) -> Result<(), String> {
+    let key = key.trim().to_string();
+    let provider_id = provider_id.trim().to_string();
+    if ai_providers().ok().map(|l| l.iter().any(|p| p.id == provider_id)) != Some(true) {
+        return Err("Unknown AI provider.".to_string());
+    }
+    let requires = provider_requires_api_key(&provider_id);
+    if key.is_empty() {
+        if requires {
+            return Err("Enter an API key.".to_string());
+        }
+        // Keyless provider, nothing to store.
+        emit_connections_changed(&app);
+        return Ok(());
+    }
+    let result = provider_entry(&provider_id)?
+        .set_password(&key)
+        .map_err(|_| "Couldn't save the key to Windows Credential Manager.".to_string());
+    if result.is_ok() {
+        emit_connections_changed(&app);
+    }
+    result
+}
+
+/// Removes one provider's key. Missing credentials are fine (idempotent).
+/// `google-gemini` and `custom` always lose the legacy `api-key` entry; other
+/// providers lose it too when it is their only credential, so disconnecting
+/// really disconnects (the `selected_legacy_key` fallback cannot re-connect).
+#[tauri::command]
+pub fn ai_clear_provider_key(app: AppHandle, provider_id: String) -> Result<(), String> {
+    let provider_id = provider_id.trim().to_string();
+    let mut had_provider_key = false;
+    if let Ok(entry) = provider_entry(&provider_id) {
+        if entry.get_password().is_ok() {
+            had_provider_key = true;
+            entry
+                .delete_credential()
+                .map_err(|_| "Couldn't remove the key from Windows Credential Manager.".to_string())?;
+        }
+    }
+    if provider_id == "google-gemini" || provider_id == "custom" {
+        if let Ok(legacy) = legacy_entry() {
+            if legacy.get_password().is_ok() {
+                legacy
+                    .delete_credential()
+                    .map_err(|_| "Couldn't remove the key from Windows Credential Manager.".to_string())?;
+            }
+        }
+    } else if !had_provider_key && selected_legacy_key(&app, &provider_id).is_some() {
+        // The provider was connected only through the pre-registry key; remove it
+        // so an explicit disconnect is not immediately undone by the fallback.
+        if let Ok(legacy) = legacy_entry() {
+            if legacy.get_password().is_ok() {
+                legacy
+                    .delete_credential()
+                    .map_err(|_| "Couldn't remove the key from Windows Credential Manager.".to_string())?;
+            }
+        }
+    }
+    emit_connections_changed(&app);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ types
@@ -147,6 +302,14 @@ pub struct ChatRequest {
     /// Per-session base URL override, same rules as `override_model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_base_url: Option<String>,
+    /// Provider id the request targets; `None` uses the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Explicit per-session provider override. `provider_id` above is the
+    /// effective provider used for this request; this stays `None` when the
+    /// session follows the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_provider: Option<String>,
 }
 
 /// On-disk shape of one session. Deliberately snake_case: it is the file
@@ -167,6 +330,8 @@ struct StoredSession {
     override_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     override_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    override_provider: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -323,13 +488,14 @@ pub fn chat_sessions(app: AppHandle) -> Result<Vec<SessionMeta>, String> {
 }
 
 /// `chat_session` response: full history plus the per-session overrides, so the
-/// header can show the effective model and edit them.
+/// model picker can show the effective model and edit the per-session overrides.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetail {
     pub messages: Vec<ChatMessage>,
     pub override_model: Option<String>,
     pub override_base_url: Option<String>,
+    pub override_provider: Option<String>,
 }
 
 #[tauri::command]
@@ -342,16 +508,18 @@ pub fn chat_session(app: AppHandle, id: String) -> Result<SessionDetail, String>
         messages: session.map(|s| s.messages.clone()).unwrap_or_default(),
         override_model: session.and_then(|s| s.override_model.clone()),
         override_base_url: session.and_then(|s| s.override_base_url.clone()),
+        override_provider: session.and_then(|s| s.override_provider.clone()),
     })
 }
 
-/// Persist the per-session model/base URL overrides. `None` clears them.
+/// Persist the per-session model/base URL/provider overrides. `None` clears them.
 #[tauri::command]
 pub fn chat_session_override(
     app: AppHandle,
     id: String,
     override_model: Option<String>,
     override_base_url: Option<String>,
+    override_provider: Option<String>,
 ) -> Result<(), String> {
     let _store = STORE_LOCK.lock().ok();
     let path = store_path(&app);
@@ -359,6 +527,7 @@ pub fn chat_session_override(
     if let Some(session) = store.sessions.iter_mut().find(|s| s.id == id) {
         session.override_model = override_model.filter(|m| !m.trim().is_empty());
         session.override_base_url = override_base_url.filter(|u| !u.trim().is_empty());
+        session.override_provider = override_provider.filter(|p| !p.trim().is_empty());
         save_store(path.as_deref(), &store);
     }
     Ok(())
@@ -403,6 +572,7 @@ fn persist_user_turn(app: &AppHandle, request: &ChatRequest) {
             // keep the session record in step with them.
             session.override_model = request.override_model.clone();
             session.override_base_url = request.override_base_url.clone();
+            session.override_provider = request.override_provider.clone();
         }
         None => store.sessions.push(StoredSession {
             id: request.session_id.clone(),
@@ -411,6 +581,8 @@ fn persist_user_turn(app: &AppHandle, request: &ChatRequest) {
             messages: request.messages.clone(),
             override_model: request.override_model.clone(),
             override_base_url: request.override_base_url.clone(),
+            override_provider: request.override_provider.clone(),
+            ..StoredSession::default()
         }),
     }
     save_store(path.as_deref(), &store);
@@ -1248,7 +1420,19 @@ fn system_context_message(app: &AppHandle) -> Option<ChatMessage> {
 /// Every failure path is scrubbed before it leaves this module: the request
 /// carries the key, so no error string may contain it.
 async fn run_chat(app: &AppHandle, request: &ChatRequest) -> Result<Finished, String> {
-    let key = stored_key().ok_or_else(|| "No API key is set. Add one in AI settings.".to_string())?;
+    let provider_id = request
+        .provider_id
+        .clone()
+        .or_else(|| crate::utils::get_setting_str(app, "nectar-ai-provider"))
+        .unwrap_or_else(|| "google-gemini".to_string());
+    let key = match stored_key_for(&provider_id) {
+        Some(key) => key,
+        None => match selected_legacy_key(app, &provider_id) {
+            Some(key) => key,
+            None if !provider_requires_api_key(&provider_id) => String::new(),
+            None => return Err("Connect an AI provider in Settings.".to_string()),
+        },
+    };
     run_chat_with_key(app, request, &key).await.map_err(|e| scrub(&e, &key))
 }
 
@@ -1273,11 +1457,15 @@ async fn stream_call(
         body["tools"] = tools;
     }
 
-    let response = client
+    let mut request_builder = client
         .post(endpoint)
-        .header("Authorization", format!("Bearer {key}"))
         .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
+        .header("Accept", "text/event-stream");
+    // Local Ollama / keyless custom endpoints send no token at all.
+    if !key.is_empty() {
+        request_builder = request_builder.header("Authorization", format!("Bearer {key}"));
+    }
+    let response = request_builder
         .body(body.to_string())
         .send()
         .await
@@ -1896,5 +2084,37 @@ mod tests {
         assert_eq!(run(r#"{"url":42}"#), "web_fetch needs a \"url\" string argument.");
         assert_eq!(run(r#"{"url":"  "}"#), "web_fetch needs a \"url\" string argument.");
         assert_eq!(run(r#"{"url":"ftp://example.com"}"#), "web_fetch needs an http:// or https:// URL.");
+    }
+
+    #[test]
+    fn provider_user_prefixes_id() {
+        assert_eq!(provider_user("openai"), "provider:openai");
+        assert_eq!(provider_user("google-gemini"), "provider:google-gemini");
+    }
+
+    #[test]
+    fn registry_parses_and_has_openrouter_models() {
+        const JSON: &str = include_str!("../resources/ai_providers.json");
+        let registry: ProviderRegistry = serde_json::from_str(JSON).unwrap();
+        let by_id = |id: &str| registry.providers.iter().find(|p| p.id == id).unwrap().clone();
+        assert_eq!(by_id("ollama").requires_api_key, false);
+        assert_eq!(by_id("custom").requires_api_key, false);
+        let openrouter = by_id("openrouter");
+        assert!(!openrouter.models.is_empty());
+        assert!(openrouter.models.iter().any(|m| m.id == "openai/gpt-4o-mini"));
+        // gemini-1.5-flash-latest stays first (the default); 2.0 flash exists.
+        let gemini = by_id("google-gemini");
+        assert_eq!(gemini.models[0].id, "gemini-1.5-flash-latest");
+        assert!(gemini.models.iter().any(|m| m.id == "gemini-2.0-flash"));
+        let ollama = by_id("ollama");
+        assert!(ollama.models.iter().any(|m| m.id == "llama3.2"));
+    }
+
+    #[test]
+    fn provider_requires_api_key_works() {
+        assert!(provider_requires_api_key("google-gemini"));
+        assert!(provider_requires_api_key("openai"));
+        assert!(!provider_requires_api_key("ollama"));
+        assert!(!provider_requires_api_key("custom"));
     }
 }

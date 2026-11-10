@@ -1,5 +1,6 @@
 import { motion, AnimatePresence, useAnimation } from "framer-motion";
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
+import { fetchAiProviders, fetchConnectedProviders, type AiProvider } from "./ai/providers";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -870,6 +871,7 @@ function AppNotch() {
   // Quick composer: type a query in the assistant panel and stream the reply
   // in place, without opening the full chat window.
   const [quickQuery, setQuickQuery] = useState("");
+  const [aiProviderList, setAiProviderList] = useState<AiProvider[]>([]);
   const [quickSessionId, setQuickSessionId] = useState<string | null>(null);
   const [quickReply, setQuickReply] = useState("");
   const [quickStatus, setQuickStatus] = useState<"idle" | "streaming" | "error">("idle");
@@ -882,9 +884,36 @@ function AppNotch() {
 
   useEffect(() => {
     if (!settingsAssistantEnabled) return;
-    invoke<boolean>("ai_key_status")
-      .then((ready) => setQuickKeyReady(Boolean(ready)))
-      .catch(() => setQuickKeyReady(false));
+    let alive = true;
+    const refresh = async () => {
+      const ids = await fetchConnectedProviders();
+      if (!alive) return;
+      setQuickKeyReady(ids.length > 0);
+    };
+    void refresh();
+    const unlisten = listen("ai-connections-changed", () => {
+      void refresh();
+    });
+    return () => {
+      alive = false;
+      unlisten.then((fn) => fn());
+    };
+  }, [settingsAssistantEnabled]);
+
+  useEffect(() => {
+    if (!settingsAssistantEnabled) return;
+    let alive = true;
+    const unlisten = listen<{ key: string }>("settings-changed", (e) => {
+      if (e.payload?.key !== "nectar-ai-provider") return;
+      void fetchConnectedProviders().then((ids) => {
+        if (!alive) return;
+        setQuickKeyReady(ids.length > 0);
+      });
+    });
+    return () => {
+      alive = false;
+      unlisten.then((fn) => fn());
+    };
   }, [settingsAssistantEnabled]);
 
   useEffect(() => {
@@ -934,6 +963,17 @@ function AppNotch() {
     };
   }, [settingsAssistantEnabled]);
 
+  useEffect(() => {
+    if (!settingsAssistantEnabled) return;
+    let alive = true;
+    fetchAiProviders().then((list) => {
+      if (alive) setAiProviderList(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [settingsAssistantEnabled]);
+
   const sendQuickQuery = async () => {
     const text = quickQuery.trim();
     const inFlight = quickSessionId !== null || quickSessionRef.current !== null;
@@ -966,12 +1006,31 @@ function AppNotch() {
     const readBool = (key: string) =>
       settings[key] === true || String(settings[key]) === "true" || localStorage.getItem(key) === "true";
 
+    const requestedProviderId = readStr("nectar-ai-provider", "google-gemini").trim();
+    const connectedIds = await fetchConnectedProviders();
+    const providerId = connectedIds.includes(requestedProviderId)
+      ? requestedProviderId
+      : connectedIds[0] ?? requestedProviderId;
+    const providers = aiProviderList.length ? aiProviderList : await fetchAiProviders();
+    const provider = providers.find((p) => p.id === providerId);
+    const requestedModel = readStr("nectar-ai-model", "gemini-1.5-flash-latest").trim();
+    const requestedBaseUrl = readStr(
+      "nectar-ai-base-url",
+      "https://generativelanguage.googleapis.com/v1beta/openai/",
+    ).trim();
+    const model = provider
+      ? provider.models.some((m) => m.id === requestedModel)
+        ? requestedModel
+        : provider.models[0]?.id ?? requestedModel
+      : requestedModel;
+    const baseUrl = provider?.baseUrl || requestedBaseUrl;
     try {
       await invoke("chat_send", {
         request: {
           sessionId,
-          model: readStr("nectar-ai-model", "gpt-4o-mini").trim(),
-          baseUrl: readStr("nectar-ai-base-url", "https://api.openai.com/v1").trim(),
+          model,
+          baseUrl,
+          providerId,
           messages: [{ role: "user", content: text }],
           enableTools: readBool("nectar-ai-tools-enabled"),
         },

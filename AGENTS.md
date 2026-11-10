@@ -64,7 +64,8 @@ Runtime sizing/positioning and per-monitor windows are owned by
 | Weather panel | `src/WeatherPanel.tsx`, `src/hooks/useWeather.ts` | Weather dashboard, fetch/cache, WMO codes |
 | Settings shell | `src/Settings.tsx`, `src/settings/index.ts` | Window shell, tab routing |
 | Settings model | `src/settings/useSettings.ts` | Every `nectar-*` value/toggle/save/retry |
-| Settings tabs | `src/settings/*Tab.tsx`, `CalendarSyncPage.tsx` | UI for a specific settings area |
+| Settings tabs | `src/settings/*Tab.tsx`, `CalendarSyncPage.tsx` | UI for a specific settings area (general, appearance, notch, assistant, dock, overlays, about) |
+| Assistant connections | `src/settings/AssistantTab.tsx` | One-time AI provider connections (keys via Credential Manager), default model, assistant behaviour, shortcut |
 | Settings primitives | `SettingRow`, `SettingSection`, `OrderList`, `Dropdown`, `usePerMonitor`, `InlineError` | New rows, selectors, ordering, errors |
 | Global state | `src/state/appReducer.ts`, `AppProviders.tsx` | Media/System/Ui state, adding a field |
 | Cross-window sync | `src/hooks/useSettingsSync.ts` | Reacting to `settings-changed` |

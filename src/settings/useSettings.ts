@@ -128,7 +128,7 @@ export function useSettings() {
     () => localStorage.getItem("nectar-ai-system-prompt") || ""
   );
   const [aiRenderMarkdown, setAiRenderMarkdown] = useState(
-    () => localStorage.getItem("nectar-ai-render-markdown") === "true"
+    () => localStorage.getItem("nectar-ai-render-markdown") !== "false"
   );
   const [aiInjectContext, setAiInjectContext] = useState(
     () => localStorage.getItem("nectar-ai-inject-context") === "true"

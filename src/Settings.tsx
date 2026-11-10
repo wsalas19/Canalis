@@ -4,7 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Effect, EffectState } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Settings, Palette, PanelTop, Monitor, Layers, Info } from "lucide-react";
+import { Settings, Palette, PanelTop, Monitor, Layers, Info, Sparkles } from "lucide-react";
 import { WindowControls } from "./components/WindowControls";
 import {
   useSettings,
@@ -14,6 +14,7 @@ import {
   AppearanceTab,
   NotchTab,
   CalendarSyncPage,
+  AssistantTab,
   DockTab,
   OverlaysTab,
   AboutTab,
@@ -30,6 +31,7 @@ const TABS: { id: SettingsTab; labelKey: string; icon: typeof Settings }[] = [
   { id: "general", labelKey: "tabs.general", icon: Settings },
   { id: "appearance", labelKey: "tabs.appearance", icon: Palette },
   { id: "notch", labelKey: "tabs.notch", icon: PanelTop },
+  { id: "assistant", labelKey: "tabs.assistant", icon: Sparkles },
   { id: "dock", labelKey: "tabs.dock", icon: Monitor },
   { id: "overlays", labelKey: "tabs.overlays", icon: Layers },
   { id: "about", labelKey: "tabs.about", icon: Info },
@@ -76,7 +78,8 @@ function SettingsApp() {
 
   useEffect(() => {
     const unlisten = listen<string>("settings-navigate", (e) => {
-      if (e.payload === "calendar-sync") setActiveTab("calendar-sync");
+      const parsed = parseTab(e.payload);
+      if (parsed) setActiveTab(parsed);
     });
     return () => {
       unlisten.then((fn) => fn());
@@ -255,28 +258,32 @@ function SettingsApp() {
               setShowCityDropdown={settings.setShowCityDropdown}
               selectCity={settings.selectCity}
               handleCityClear={settings.handleCityClear}
+              statusWidgets={settings.statusWidgets}
+              handleWidgetsChange={settings.handleWidgetsChange}
+              hasBattery={settings.hasBattery}
+            />
+          )}
+          {activeTab === "assistant" && (
+            <AssistantTab
               assistantEnabled={settings.assistantEnabled}
               toggleAssistant={settings.toggleAssistant}
-              aiToolsEnabled={settings.aiToolsEnabled}
-              toggleAiTools={settings.toggleAiTools}
-              aiRenderMarkdown={settings.aiRenderMarkdown}
-              toggleAiRenderMarkdown={settings.toggleAiRenderMarkdown}
+              aiProvider={settings.aiProvider}
+              aiProviders={settings.aiProviders}
+              selectAiProvider={settings.selectAiProvider}
+              aiModel={settings.aiModel}
+              handleAiModelChange={settings.handleAiModelChange}
+              aiBaseUrl={settings.aiBaseUrl}
+              handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
               aiSystemPrompt={settings.aiSystemPrompt}
               handleAiSystemPromptChange={settings.handleAiSystemPromptChange}
               aiInjectContext={settings.aiInjectContext}
               toggleAiInjectContext={settings.toggleAiInjectContext}
               aiContextLimit={settings.aiContextLimit}
               handleAiContextLimitChange={settings.handleAiContextLimitChange}
-              aiBaseUrl={settings.aiBaseUrl}
-              handleAiBaseUrlChange={settings.handleAiBaseUrlChange}
-              aiModel={settings.aiModel}
-              handleAiModelChange={settings.handleAiModelChange}
-              aiProvider={settings.aiProvider}
-              aiProviders={settings.aiProviders}
-              selectAiProvider={settings.selectAiProvider}
-              statusWidgets={settings.statusWidgets}
-              handleWidgetsChange={settings.handleWidgetsChange}
-              hasBattery={settings.hasBattery}
+              aiToolsEnabled={settings.aiToolsEnabled}
+              toggleAiTools={settings.toggleAiTools}
+              aiRenderMarkdown={settings.aiRenderMarkdown}
+              toggleAiRenderMarkdown={settings.toggleAiRenderMarkdown}
             />
           )}
           {activeTab === "dock" && (

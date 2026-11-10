@@ -19,7 +19,6 @@ import {
   BellRing,
   Globe,
   Volume2,
-  Wrench,
 } from "lucide-react";
 import { DEFAULT_PANEL_ORDER, type CcLayout, type PanelId } from "../panelOrder";
 import { ControlCenterConfig } from "../components/ControlCenterConfig";
@@ -32,9 +31,7 @@ import { StatusWidgetConfig } from "../components/StatusWidgetConfig";
 import { DualClockPicker } from "../components/DualClockPicker";
 import { zoneOffsetLabel } from "../dualClock";
 import type { WidgetConfig, MonitorInfo, MonitorMode } from "./types";
-import { CUSTOM_PROVIDER_ID, type AiProvider } from "../ai/providers";
 import { usePerMonitor } from "./usePerMonitor";
-import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL } from "./useSettings";
 import { useT } from "../i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -107,25 +104,6 @@ interface NotchTabProps {
   setShowCityDropdown: (show: boolean) => void;
   selectCity: (city: { name: string; country: string; latitude: number; longitude: number }) => void;
   handleCityClear: () => void;
-  assistantEnabled: boolean;
-  toggleAssistant: () => void;
-  aiToolsEnabled: boolean;
-  toggleAiTools: () => void;
-  aiRenderMarkdown: boolean;
-  toggleAiRenderMarkdown: () => void;
-  aiSystemPrompt: string;
-  handleAiSystemPromptChange: (value: string) => void;
-  aiInjectContext: boolean;
-  toggleAiInjectContext: () => void;
-  aiContextLimit: string;
-  handleAiContextLimitChange: (value: string) => void;
-  aiBaseUrl: string;
-  handleAiBaseUrlChange: (value: string) => void;
-  aiModel: string;
-  handleAiModelChange: (value: string) => void;
-  aiProvider: string;
-  aiProviders: AiProvider[];
-  selectAiProvider: (value: string) => void;
   statusWidgets: WidgetConfig;
   handleWidgetsChange: (config: WidgetConfig) => void;
   hasBattery: boolean;
@@ -201,25 +179,6 @@ export function NotchTab({
   setShowCityDropdown,
   selectCity,
   handleCityClear,
-  assistantEnabled,
-  toggleAssistant,
-  aiToolsEnabled,
-  toggleAiTools,
-  aiRenderMarkdown,
-  toggleAiRenderMarkdown,
-  aiSystemPrompt,
-  handleAiSystemPromptChange,
-  aiInjectContext,
-  toggleAiInjectContext,
-  aiContextLimit,
-  handleAiContextLimitChange,
-  aiBaseUrl,
-  handleAiBaseUrlChange,
-  aiModel,
-  handleAiModelChange,
-  aiProvider,
-  aiProviders,
-  selectAiProvider,
   statusWidgets,
   handleWidgetsChange,
   hasBattery,
@@ -227,16 +186,6 @@ export function NotchTab({
 }: NotchTabProps) {
   const t = useT();
   const caldav = useCaldav();
-  const providerOptions = [
-    ...aiProviders.map((p) => ({ value: p.id, label: p.displayName })),
-    { value: CUSTOM_PROVIDER_ID, label: t("notch.assistant.customEndpoint") },
-  ];
-  const currentProvider = aiProviders.find((p) => p.id === aiProvider);
-  const providerHasModels = Boolean(currentProvider && currentProvider.models.length > 0);
-  const modelOptions = (currentProvider?.models ?? []).map((m) => ({
-    value: m.id,
-    label: m.displayName,
-  }));
   const sources = (caldav.account ? 1 : 0) + caldav.links.length;
   const perMonitor = usePerMonitor(notchMode, notchModeByMonitor, replaceNotchModes, monitors);
   const multiMonitor = notchMonitorMode === "all" && monitors.length > 1;
@@ -468,122 +417,6 @@ export function NotchTab({
             resetLabel={t("notch.panelOrder.reset")}
           />
         </SettingRow>
-      </SettingSection>
-
-      <SettingSection id="notch-assistant" title={t("notch.assistant.group")}>
-        <SettingRow icon={Sparkles} label={t("notch.assistant.enable")} desc={t("notch.assistant.enable.desc")} divider={assistantEnabled}>
-          <label className="toggle-switch">
-            <input type="checkbox" checked={assistantEnabled} onChange={toggleAssistant} />
-            <span className="slider"></span>
-          </label>
-        </SettingRow>
-
-        {assistantEnabled && (
-          <>
-            <SettingRow icon={Globe} label={t("notch.assistant.provider")} desc={t("notch.assistant.provider.desc")}>
-              <Dropdown
-                value={aiProvider}
-                options={providerOptions}
-                onChange={selectAiProvider}
-                placeholder={t("assistant.providerNotFound")}
-              />
-            </SettingRow>
-
-            {aiProvider === CUSTOM_PROVIDER_ID ? (
-              <>
-                <SettingRow icon={Globe} label={t("notch.assistant.customEndpoint")} desc={t("notch.assistant.customEndpoint.desc")}>
-                  <div className="font-input-row assistant-field-row">
-                    <input
-                      type="text"
-                      value={aiBaseUrl}
-                      spellCheck={false}
-                      placeholder={DEFAULT_AI_BASE_URL}
-                      onChange={(e) => handleAiBaseUrlChange(e.target.value)}
-                    />
-                  </div>
-                </SettingRow>
-
-                <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.customModel.desc")}>
-                  <div className="font-input-row assistant-field-row">
-                    <input
-                      type="text"
-                      value={aiModel}
-                      spellCheck={false}
-                      placeholder={DEFAULT_AI_MODEL}
-                      onChange={(e) => handleAiModelChange(e.target.value)}
-                    />
-                  </div>
-                </SettingRow>
-              </>
-            ) : providerHasModels ? (
-              <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")}>
-                <Dropdown
-                  value={aiModel}
-                  options={modelOptions}
-                  onChange={handleAiModelChange}
-                  placeholder={t("assistant.modelNotFound")}
-                />
-              </SettingRow>
-            ) : (
-              <SettingRow icon={LayoutList} label={t("notch.assistant.model")} desc={t("notch.assistant.model.desc")}>
-                <div className="font-input-row assistant-field-row">
-                  <input
-                    type="text"
-                    value={aiModel}
-                    spellCheck={false}
-                    onChange={(e) => handleAiModelChange(e.target.value)}
-                  />
-                </div>
-              </SettingRow>
-            )}
-
-            <SettingRow icon={Sparkles} label={t("notch.assistant.systemPrompt")} desc={t("notch.assistant.systemPrompt.desc")} divider={true}>
-              <div className="font-input-row assistant-field-row">
-                <textarea
-                  value={aiSystemPrompt}
-                  rows={3}
-                  spellCheck={false}
-                  placeholder={t("notch.assistant.systemPrompt.placeholder")}
-                  onChange={(e) => handleAiSystemPromptChange(e.target.value)}
-                />
-              </div>
-            </SettingRow>
-
-            <SettingRow icon={Wrench} label={t("notch.assistant.injectContext")} desc={t("notch.assistant.injectContext.desc")} divider={true}>
-              <label className="toggle-switch">
-                <input type="checkbox" checked={aiInjectContext} onChange={toggleAiInjectContext} />
-                <span className="slider"></span>
-              </label>
-            </SettingRow>
-
-            <SettingRow icon={Wrench} label={t("notch.assistant.contextLimit")} desc={t("notch.assistant.contextLimit.desc")} divider={true}>
-              <div className="font-input-row assistant-field-row">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={aiContextLimit}
-                  placeholder="0"
-                  spellCheck={false}
-                  onChange={(e) => handleAiContextLimitChange(e.target.value)}
-                />
-              </div>
-            </SettingRow>
-
-            <SettingRow icon={Wrench} label={t("notch.assistant.tools")} desc={t("notch.assistant.tools.desc")} divider={true}>
-              <label className="toggle-switch">
-                <input type="checkbox" checked={aiToolsEnabled} onChange={toggleAiTools} />
-                <span className="slider"></span>
-              </label>
-            </SettingRow>
-
-            <SettingRow icon={Wrench} label={t("notch.assistant.renderMarkdown")} desc={t("notch.assistant.renderMarkdown.desc")} divider={false}>
-              <label className="toggle-switch">
-                <input type="checkbox" checked={aiRenderMarkdown} onChange={toggleAiRenderMarkdown} />
-                <span className="slider"></span>
-              </label>
-            </SettingRow>
-          </>
-        )}
       </SettingSection>
 
       <SettingSection id="notch-cc" title={t("notch.section.cc")}>

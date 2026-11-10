@@ -6,7 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { marked, Renderer } from "marked";
 import Prism from "prismjs";
-import { KeyRound, Plus, Search, Send, Square, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Plus, Search, Send, Square, Trash2 } from "lucide-react";
+import { CUSTOM_PROVIDER_ID, fetchAiProviders, fetchConnectedProviders, type AiProvider } from "./ai/providers";
 import { WindowControls } from "./components/WindowControls";
 import { useSettingsSync } from "./hooks/useSettingsSync";
 import { useT } from "./i18n";
@@ -35,6 +36,7 @@ interface SessionDetail {
   messages: { role: Role; content: string }[];
   overrideModel?: string;
   overrideBaseUrl?: string;
+  overrideProvider?: string;
 }
 
 interface ChunkEvent {
@@ -79,15 +81,15 @@ const MODEL_KEY = "nectar-ai-model";
 const PROVIDER_KEY = "nectar-ai-provider";
 const TOOLS_KEY = "nectar-ai-tools-enabled";
 const MARKDOWN_KEY = "nectar-ai-render-markdown";
-const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_MODEL = "gpt-4o-mini";
-const DEFAULT_PROVIDER = "custom";
+const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
+const DEFAULT_MODEL = "gemini-1.5-flash-latest";
+const DEFAULT_PROVIDER = "google-gemini";
 const MAX_INPUT_HEIGHT = 160;
 
 const EMPTY: Message[] = [];
 const appWindow = getCurrentWebviewWindow();
 
-// Markdown is opt-in; raw HTML coming from the model is dropped so the
+// Markdown is on by default; raw HTML coming from the model is dropped so the
 // rendered output only contains marked-generated tags.
 const mdRenderer = new Renderer();
 mdRenderer.html = () => "";
@@ -165,22 +167,6 @@ function readStored(key: string, fallback: string): string {
   }
 }
 
-function remember(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* storage unavailable */
-  }
-}
-
-// Base URL and model are settings now, shared with Settings › Notch › Assistant.
-// localStorage is only a first-paint mirror; the write goes through save_setting
-// so every window sees the change through `settings-changed`.
-async function saveChatSetting(key: string, value: string) {
-  remember(key, value);
-  await invoke("save_setting", { key, value });
-}
-
 function toChatMessages(list: Message[]): { role: Role; content: string }[] {
   return list.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content }));
 }
@@ -200,18 +186,11 @@ const TOOL_NAMES: Record<string, string> = {
 
 function ChatWindow() {
   const t = useT();
-  const [keyReady, setKeyReady] = useState<boolean | null>(null);
-  const [showSetup, setShowSetup] = useState(false);
   const [baseUrl, setBaseUrl] = useState(() => readStored(BASE_URL_KEY, DEFAULT_BASE_URL));
   const [model, setModel] = useState(() => readStored(MODEL_KEY, DEFAULT_MODEL));
-  // "custom" keeps the endpoint/model editable in the setup pane; the
-  // provider dropdown in Settings governs everything else.
   const [providerId, setProviderId] = useState(
     () => readStored(PROVIDER_KEY, DEFAULT_PROVIDER),
   );
-  const [apiKey, setApiKey] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [setupError, setSetupError] = useState<string | null>(null);
 
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessionSearch, setSessionSearch] = useState("");
@@ -234,7 +213,7 @@ function ChatWindow() {
     () => localStorage.getItem(TOOLS_KEY) === "true",
   );
   const [aiRenderMarkdown, setAiRenderMarkdown] = useState(
-    () => localStorage.getItem(MARKDOWN_KEY) === "true",
+    () => localStorage.getItem(MARKDOWN_KEY) !== "false",
   );
   const [toolStatus, setToolStatus] = useState<ToolEvent | null>(null);
   const [toolCards, setToolCards] = useState<Record<string, ToolEvent[]>>({});
@@ -243,18 +222,22 @@ function ChatWindow() {
   const [confirmDecisions, setConfirmDecisions] = useState<Record<string, boolean>>({});
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  // Per-session overrides for model and endpoint. Empty string means "no
+  // Per-session overrides for provider/model/endpoint. Empty string means "no
   // override — follow the global setting".
   const [sessionOverrideModel, setSessionOverrideModel] = useState("");
   const [sessionOverrideBaseUrl, setSessionOverrideBaseUrl] = useState("");
-  const [overrideEditorOpen, setOverrideEditorOpen] = useState(false);
-  const [overrideModelDraft, setOverrideModelDraft] = useState("");
-  const [overrideBaseUrlDraft, setOverrideBaseUrlDraft] = useState("");
+  const [sessionOverrideProvider, setSessionOverrideProvider] = useState("");
+
+  const [providers, setProviders] = useState<AiProvider[]>([]);
+  const [connected, setConnected] = useState<string[]>([]);
+  const [connectionsLoaded, setConnectionsLoaded] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const streamRef = useRef<{ sessionId: string; messageId: string } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => initTheme(), []);
 
@@ -272,7 +255,9 @@ function ChatWindow() {
         const tools = settings?.[TOOLS_KEY];
         if (tools === true || tools === "true") setToolsEnabled(true);
         const markdown = settings?.[MARKDOWN_KEY];
-        if (markdown === true || markdown === "true") setAiRenderMarkdown(true);
+        if (markdown === false) setAiRenderMarkdown(false);
+        else if (markdown === "false") setAiRenderMarkdown(false);
+        else if (markdown === true || markdown === "true") setAiRenderMarkdown(true);
       })
       .catch(() => {});
   }, []);
@@ -288,8 +273,47 @@ function ChatWindow() {
       if (typeof value === "string" && value) setProviderId(value);
     },
     [TOOLS_KEY]: (value) => setToolsEnabled(value === true || value === "true"),
-    [MARKDOWN_KEY]: (value) => setAiRenderMarkdown(value === true || value === "true"),
+    [MARKDOWN_KEY]: (value) => setAiRenderMarkdown(value !== false && value !== "false"),
   });
+
+  const refreshConnections = useCallback(async () => {
+    const ids = await fetchConnectedProviders();
+    setConnected(ids);
+    setConnectionsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    const unlisten = listen<{ key: string }>("settings-changed", (e) => {
+      if (e.payload?.key === PROVIDER_KEY) void refreshConnections();
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [refreshConnections]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchAiProviders().then((list) => {
+      if (alive) setProviders(list);
+    });
+    void refreshConnections();
+    const unlisten = listen("ai-connections-changed", () => {
+      void refreshConnections();
+    });
+    return () => {
+      alive = false;
+      unlisten.then((fn) => fn());
+    };
+  }, [refreshConnections]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!modelMenuRef.current?.contains(e.target as Node)) setModelMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [modelMenuOpen]);
 
   useEffect(() => {
     appWindow.setEffects({ effects: [Effect.Acrylic], state: EffectState.Active, color: [10, 10, 15, 20] }).catch(() => {});
@@ -310,9 +334,6 @@ function ChatWindow() {
   }, []);
 
   useEffect(() => {
-    invoke<boolean>("ai_key_status")
-      .then((ready) => setKeyReady(Boolean(ready)))
-      .catch(() => setKeyReady(false));
     refreshSessions();
   }, [refreshSessions]);
 
@@ -431,6 +452,89 @@ function ChatWindow() {
   const activeSession = sessions.find((s) => s.id === activeId) ?? null;
   const busy = streamingId !== null;
 
+  const defaultProviderId = providerId || DEFAULT_PROVIDER;
+  const defaultProvider = providers.find((p) => p.id === defaultProviderId) ?? null;
+  const effectiveProviderId = sessionOverrideProvider.trim() || defaultProviderId;
+  const effectiveProvider = providers.find((p) => p.id === effectiveProviderId) ?? null;
+  const effectiveModel = sessionOverrideModel.trim()
+    || (effectiveProvider?.models.some((m) => m.id === model.trim()) ? model.trim() : effectiveProvider?.models[0]?.id)
+    || model.trim()
+    || DEFAULT_MODEL;
+  const effectiveBaseUrl = sessionOverrideBaseUrl.trim() || effectiveProvider?.baseUrl || baseUrl.trim() || DEFAULT_BASE_URL;
+  const overrideActive = Boolean(sessionOverrideProvider.trim() || sessionOverrideModel.trim() || sessionOverrideBaseUrl.trim());
+  const providerConnected = connected.includes(effectiveProviderId);
+  const hasAnyProvider = connected.length > 0;
+  const canSend = connectionsLoaded && providerConnected;
+
+  // If the selected/default provider has no stored key, fall back to the first
+  // connected provider — but never when the user pinned a session override.
+  useEffect(() => {
+    if (!connectionsLoaded || providers.length === 0 || connected.length === 0) return;
+    const current = sessionOverrideProvider.trim() || defaultProviderId;
+    if (connected.includes(current)) return;
+    if (sessionOverrideProvider.trim()) return;
+    const first = providers.find((p) => p.id === connected[0]);
+    if (!first) return;
+    setSessionOverrideProvider(first.id);
+    setSessionOverrideModel(first.models[0]?.id ?? model.trim() ?? DEFAULT_MODEL);
+    setSessionOverrideBaseUrl(first.baseUrl);
+  }, [connectionsLoaded, providers, connected, sessionOverrideProvider, defaultProviderId, model]);
+
+  const providerDisplayName = (id: string) =>
+    providers.find((p) => p.id === id)?.displayName ?? (id === CUSTOM_PROVIDER_ID ? t("assistant.connections.custom") : id);
+  const defaultModelLabel = (() => {
+    const m = defaultProvider?.models.find((x) => x.id === (model.trim() || DEFAULT_MODEL));
+    return m?.displayName ?? model.trim() ?? DEFAULT_MODEL;
+  })();
+  const effectiveModelLabel = (() => {
+    const m = effectiveProvider?.models.find((x) => x.id === effectiveModel);
+    return m?.displayName ?? effectiveModel;
+  })();
+
+  const openConnections = () => {
+    setModelMenuOpen(false);
+    invoke("open_settings_tab", { tab: "assistant" }).catch(() => {});
+  };
+
+  const chooseModel = async (provider: AiProvider, modelId: string) => {
+    const nextBaseUrl = provider.baseUrl || baseUrl.trim() || DEFAULT_BASE_URL;
+    setSessionOverrideProvider(provider.id);
+    setSessionOverrideModel(modelId);
+    setSessionOverrideBaseUrl(nextBaseUrl);
+    setModelMenuOpen(false);
+    if (activeId) {
+      try {
+        await invoke("chat_session_override", {
+          id: activeId,
+          overrideModel: modelId,
+          overrideBaseUrl: nextBaseUrl || null,
+          overrideProvider: provider.id,
+        });
+      } catch {
+        /* keep local state */
+      }
+    }
+  };
+
+  const resetOverride = async () => {
+    setSessionOverrideProvider("");
+    setSessionOverrideModel("");
+    setSessionOverrideBaseUrl("");
+    setModelMenuOpen(false);
+    if (activeId) {
+      try {
+        await invoke("chat_session_override", {
+          id: activeId,
+          overrideModel: null,
+          overrideBaseUrl: null,
+          overrideProvider: null,
+        });
+      } catch {
+        /* keep local state */
+      }
+    }
+  };
+
   const confirmVisible =
     pendingConfirmation !== null &&
     streamingId === pendingConfirmation.sessionId &&
@@ -492,10 +596,6 @@ function ChatWindow() {
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
   }, [draft]);
 
-  useEffect(() => {
-    if (keyReady) inputRef.current?.focus();
-  }, [keyReady]);
-
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -513,17 +613,17 @@ function ChatWindow() {
     setToolStatus(null);
     setPendingConfirmation(null);
     stickRef.current = true;
-    const effectiveModel = sessionOverrideModel.trim() || model.trim() || DEFAULT_MODEL;
-    const effectiveBaseUrl = sessionOverrideBaseUrl.trim() || baseUrl.trim() || DEFAULT_BASE_URL;
     try {
       await invoke("chat_send", {
         request: {
           sessionId,
           model: effectiveModel,
           baseUrl: effectiveBaseUrl,
+          providerId: effectiveProviderId,
           enableTools: toolsEnabled,
           overrideModel: sessionOverrideModel.trim() || null,
           overrideBaseUrl: sessionOverrideBaseUrl.trim() || null,
+          overrideProvider: sessionOverrideProvider.trim() || null,
           messages: history,
         },
       });
@@ -543,7 +643,7 @@ function ChatWindow() {
 
   const send = () => {
     const text = draft.trim();
-    if (!text || busy || (loadingId !== null && loadingId === activeId)) return;
+    if (!text || busy || !canSend || (loadingId !== null && loadingId === activeId)) return;
 
     const sessionId = activeId ?? newId();
     if (!activeId) {
@@ -580,7 +680,7 @@ function ChatWindow() {
   };
 
   const retry = (messageId: string) => {
-    if (!activeId || busy) return;
+    if (!activeId || busy || !canSend) return;
     const list = messages[activeId] ?? EMPTY;
     const index = list.findIndex((m) => m.id === messageId);
     if (index < 0) return;
@@ -598,29 +698,40 @@ function ChatWindow() {
     setActiveId(id);
     setDraft("");
     stickRef.current = true;
-    if (messages[id]) return;
-    setLoadingId(id);
+    const cached = messages[id];
+    if (!cached) setLoadingId(id);
     try {
       const detail = await invoke<SessionDetail>("chat_session", { id });
       const rows = Array.isArray(detail?.messages) ? detail.messages : [];
       setSessionOverrideModel(typeof detail?.overrideModel === "string" ? detail.overrideModel : "");
       setSessionOverrideBaseUrl(typeof detail?.overrideBaseUrl === "string" ? detail.overrideBaseUrl : "");
+      const overrideProvider =
+        typeof detail?.overrideProvider === "string" ? detail.overrideProvider : "";
+      setSessionOverrideProvider(overrideProvider);
+      // Older sessions persist a base URL without a provider; infer it by
+      // normalized base URL so the picker shows the right badge.
+      if (!overrideProvider && detail?.overrideBaseUrl) {
+        const normalize = (value: string) => value.trim().toLowerCase().replace(/\/+$/, "");
+        const target = normalize(detail.overrideBaseUrl);
+        const match = providers.find((p) => normalize(p.baseUrl) === target);
+        setSessionOverrideProvider(match ? match.id : "");
+      }
       setMessages((prev) =>
-        prev[id]
-          ? prev
-          : {
+        !cached && !prev[id]
+          ? {
               ...prev,
               [id]: (Array.isArray(rows) ? rows : []).map((r) => ({
                 id: newId(),
                 role: r.role === "assistant" ? "assistant" : "user",
                 content: typeof r.content === "string" ? r.content : "",
               })),
-            },
+            }
+          : prev,
       );
     } catch {
       setMessages((prev) => (prev[id] ? prev : { ...prev, [id]: [] }));
     } finally {
-      setLoadingId((current) => (current === id ? null : current));
+      if (!cached) setLoadingId((current) => (current === id ? null : current));
     }
   };
 
@@ -647,7 +758,7 @@ function ChatWindow() {
       setDraft("");
       setSessionOverrideModel("");
       setSessionOverrideBaseUrl("");
-      setOverrideEditorOpen(false);
+      setSessionOverrideProvider("");
     }
     if (streamingId === id) {
       streamRef.current = null;
@@ -663,70 +774,9 @@ function ChatWindow() {
     // A fresh session starts without overrides.
     setSessionOverrideModel("");
     setSessionOverrideBaseUrl("");
-    setOverrideEditorOpen(false);
+    setSessionOverrideProvider("");
     inputRef.current?.focus();
   };
-
-  // "Override" editor open: seed the drafts with the current values.
-  const openOverrideEditor = () => {
-    setOverrideModelDraft(sessionOverrideModel);
-    setOverrideBaseUrlDraft(sessionOverrideBaseUrl);
-    setOverrideEditorOpen((open) => !open);
-  };
-
-  // Persist overrides for the active session. Empty drafts clear them.
-  const saveOverride = async () => {
-    const id = activeId;
-    if (!id) {
-      setSessionOverrideModel(overrideModelDraft.trim());
-      setSessionOverrideBaseUrl(overrideBaseUrlDraft.trim());
-      setOverrideEditorOpen(false);
-      return;
-    }
-    const nextModel = overrideModelDraft.trim();
-    const nextBaseUrl = overrideBaseUrlDraft.trim();
-    try {
-      await invoke("chat_session_override", {
-        id,
-        overrideModel: nextModel || null,
-        overrideBaseUrl: nextBaseUrl || null,
-      });
-    } catch {
-      /* keep the local state even if persistence fails */
-    }
-    setSessionOverrideModel(nextModel);
-    setSessionOverrideBaseUrl(nextBaseUrl);
-    setOverrideEditorOpen(false);
-  };
-
-  const saveKey = async () => {
-    const key = apiKey.trim();
-    if (saving) return;
-    if (!key && keyReady !== true) return;
-    setSaving(true);
-    setSetupError(null);
-    try {
-      if (key) await invoke("ai_set_key", { key });
-      const nextBaseUrl = baseUrl.trim() || DEFAULT_BASE_URL;
-      const nextModel = model.trim() || DEFAULT_MODEL;
-      await saveChatSetting(BASE_URL_KEY, nextBaseUrl);
-      await saveChatSetting(MODEL_KEY, nextModel);
-      setBaseUrl(nextBaseUrl);
-      setModel(nextModel);
-      setKeyReady(true);
-      setShowSetup(false);
-      setApiKey("");
-      inputRef.current?.focus();
-    } catch (e) {
-      setSetupError(String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const setupVisible = keyReady === false || showSetup;
-  const overrideActive = sessionOverrideModel.trim() !== "" || sessionOverrideBaseUrl.trim() !== "";
-  const headerModel = sessionOverrideModel.trim() || model.trim() || DEFAULT_MODEL;
 
   return (
     <div className="chat">
@@ -737,59 +787,7 @@ function ChatWindow() {
         <WindowControls />
       </div>
 
-      {setupVisible ? (
-        <div className="chat-setup">
-          <div className="chat-setup-title">Connect a model</div>
-          <label className="chat-field">
-            <span>Base URL</span>
-            <input
-              value={baseUrl}
-              spellCheck={false}
-              readOnly={providerId !== "custom"}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder={DEFAULT_BASE_URL}
-            />
-          </label>
-          <label className="chat-field">
-            <span>Model</span>
-            <input
-              value={model}
-              spellCheck={false}
-              readOnly={providerId !== "custom"}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={DEFAULT_MODEL}
-            />
-          </label>
-          <label className="chat-field">
-            <span>API key</span>
-            <input
-              type="password"
-              value={apiKey}
-              spellCheck={false}
-              onChange={(e) => setApiKey(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") saveKey();
-              }}
-            />
-          </label>
-          {setupError && <div className="chat-error">{setupError}</div>}
-          <div className="chat-setup-actions">
-            {keyReady === true && (
-              <button className="chat-ghost" onClick={() => setShowSetup(false)}>
-                Cancel
-              </button>
-            )}
-            <button
-              className="chat-primary"
-              onClick={saveKey}
-              disabled={saving || (!apiKey.trim() && keyReady !== true)}
-            >
-              Save
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="chat-body">
+      <div className="chat-body">
           <aside className="chat-sidebar">
             <div className="chat-label">Chats</div>
             <div className="chat-session-search">
@@ -826,55 +824,12 @@ function ChatWindow() {
 
           <main className="chat-main">
             <div className="chat-header">
-              <div className="chat-heading">
-                {title}
-                <span className="chat-model-tag" title={t("assistant.overrideBaseUrl") || "Base URL"}>
-                  {headerModel}
-                  {overrideActive && <span className="chat-override-badge">{t("assistant.overrideActive")}</span>}
-                </span>
+              <div className="chat-heading">{title}</div>
+              <div className="chat-header-actions">
+                <button className="chat-icon labeled" onClick={newChat}>
+                  <Plus size={13} /> New chat
+                </button>
               </div>
-              {overrideEditorOpen ? (
-                <div className="chat-override-editor">
-                  <label className="chat-field">
-                    <span>{t("assistant.overrideModel")}</span>
-                    <input
-                      value={overrideModelDraft}
-                      spellCheck={false}
-                      onChange={(e) => setOverrideModelDraft(e.target.value)}
-                      placeholder={model.trim() || DEFAULT_MODEL}
-                    />
-                  </label>
-                  <label className="chat-field">
-                    <span>{t("assistant.overrideBaseUrl")}</span>
-                    <input
-                      value={overrideBaseUrlDraft}
-                      spellCheck={false}
-                      onChange={(e) => setOverrideBaseUrlDraft(e.target.value)}
-                      placeholder={baseUrl.trim() || DEFAULT_BASE_URL}
-                    />
-                  </label>
-                  <div className="chat-override-actions">
-                    <button className="chat-icon labeled" onClick={saveOverride}>
-                      {t("assistant.saveOverride")}
-                    </button>
-                    <button className="chat-icon labeled" onClick={() => setOverrideEditorOpen(false)}>
-                      {t("assistant.cancelOverride")}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="chat-header-actions">
-                  <button className="chat-icon labeled" onClick={openOverrideEditor}>
-                    {t("assistant.overrideModel")}
-                  </button>
-                  <button className="chat-icon" aria-label="API key" title="API key" onClick={() => setShowSetup(true)}>
-                    <KeyRound size={13} />
-                  </button>
-                  <button className="chat-icon labeled" onClick={newChat}>
-                    <Plus size={13} /> New chat
-                  </button>
-                </div>
-              )}
             </div>
 
             <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
@@ -1002,39 +957,116 @@ function ChatWindow() {
               })}
             </div>
 
-            <div className="chat-composer">
-              <textarea
-                ref={inputRef}
-                rows={1}
-                value={draft}
-                disabled={pendingConfirmation !== null}
-                placeholder="Message"
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-              />
-              {busy ? (
-                <button className="chat-send stop" aria-label="Stop" onClick={cancel}>
-                  <Square size={13} />
-                </button>
-              ) : (
-                <button
-                  className="chat-send"
-                  aria-label="Send"
-                  onClick={send}
-                  disabled={!draft.trim() || (loadingId !== null && loadingId === activeId)}
-                >
-                  <Send size={14} />
-                </button>
+            <div className="chat-composer-area">
+              {connectionsLoaded && !hasAnyProvider && (
+                <div className="chat-connect-banner">
+                  <span>{t("assistant.connectPrompt")}</span>
+                  <button className="chat-ghost small" onClick={openConnections}>{t("assistant.openConnections")}</button>
+                </div>
               )}
+              {connectionsLoaded && hasAnyProvider && !providerConnected && (
+                <div className="chat-connect-banner">
+                  <span>{t("assistant.providerNotConnected")}</span>
+                  <button className="chat-ghost small" onClick={openConnections}>{t("assistant.openConnections")}</button>
+                </div>
+              )}
+              <div className="chat-composer-toolbar" ref={modelMenuRef}>
+                <button
+                  type="button"
+                  className="chat-model-picker"
+                  onClick={() => setModelMenuOpen((open) => !open)}
+                  disabled={!hasAnyProvider}
+                >
+                  <span className="chat-model-picker-label">{effectiveModelLabel}</span>
+                  <span className="chat-model-picker-provider">{providerDisplayName(effectiveProviderId)}</span>
+                  {overrideActive && <span className="chat-model-picker-badge">{t("assistant.overrideActive")}</span>}
+                  <ChevronDown size={12} />
+                </button>
+                {overrideActive && (
+                  <button type="button" className="chat-model-reset" onClick={() => void resetOverride()}>
+                    {t("assistant.useDefault")}
+                  </button>
+                )}
+                {modelMenuOpen && (
+                  <div className="chat-model-menu" role="menu">
+                    <div className="chat-model-menu-head">{t("assistant.modelPicker")}</div>
+                    <button
+                      type="button"
+                      className={`chat-model-option${overrideActive ? "" : " active"}`}
+                      disabled={!connected.includes(defaultProviderId)}
+                      onClick={() => void resetOverride()}
+                    >
+                      <span className="chat-model-option-main">{t("assistant.defaultOption")}</span>
+                      <span className="chat-model-option-sub">{providerDisplayName(defaultProviderId)} · {defaultModelLabel}</span>
+                      {!overrideActive && <Check size={12} />}
+                    </button>
+                    {providers.filter((p) => connected.includes(p.id)).map((p) => (
+                      <div className="chat-model-group" key={p.id}>
+                        <div className="chat-model-group-label">{p.displayName}</div>
+                        {p.models.length > 0 ? (
+                          p.models.map((m) => {
+                            const active = effectiveProviderId === p.id && effectiveModel === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                className={`chat-model-option${active ? " active" : ""}`}
+                                onClick={() => void chooseModel(p, m.id)}
+                              >
+                                <span className="chat-model-option-main">{m.displayName}</span>
+                                {active && <Check size={12} />}
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <button
+                            type="button"
+                            className="chat-model-option"
+                            onClick={() => void chooseModel(p, model.trim() || DEFAULT_MODEL)}
+                          >
+                            <span className="chat-model-option-main">{p.displayName} · {model.trim() || DEFAULT_MODEL}</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {!hasAnyProvider && <div className="chat-model-menu-empty">{t("assistant.noProviders")}</div>}
+                    <button type="button" className="chat-model-menu-footer" onClick={openConnections}>
+                      {t("assistant.manageConnections")}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="chat-composer">
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  value={draft}
+                  disabled={pendingConfirmation !== null || !connectionsLoaded || !providerConnected}
+                  placeholder="Message"
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                />
+                {busy ? (
+                  <button className="chat-send stop" aria-label="Stop" onClick={cancel}><Square size={13} /></button>
+                ) : (
+                  <button
+                    className="chat-send"
+                    aria-label="Send"
+                    onClick={send}
+                    disabled={!draft.trim() || !canSend || (loadingId !== null && loadingId === activeId)}
+                  >
+                    <Send size={14} />
+                  </button>
+                )}
+              </div>
             </div>
           </main>
         </div>
-      )}
     </div>
   );
 }

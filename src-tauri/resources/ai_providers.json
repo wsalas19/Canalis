@@ -8,7 +8,8 @@
       "requiresApiKey": true,
       "models": [
         { "id": "gemini-1.5-flash-latest", "displayName": "Gemini 1.5 Flash", "context": 1000000, "tools": true, "vision": true },
-        { "id": "gemini-1.5-pro-latest", "displayName": "Gemini 1.5 Pro", "context": 2000000, "tools": true, "vision": true }
+        { "id": "gemini-1.5-pro-latest", "displayName": "Gemini 1.5 Pro", "context": 2000000, "tools": true, "vision": true },
+        { "id": "gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "context": 1000000, "tools": true, "vision": true }
       ]
     },
     {
@@ -28,7 +29,16 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "apiKeyUrl": "https://openrouter.ai/keys",
       "requiresApiKey": true,
-      "models": []
+      "models": [
+        { "id": "openai/gpt-4o-mini", "displayName": "GPT-4o mini", "context": 128000, "tools": true, "vision": false },
+        { "id": "openai/gpt-4o", "displayName": "GPT-4o", "context": 128000, "tools": true, "vision": true },
+        { "id": "anthropic/claude-3.5-sonnet", "displayName": "Claude 3.5 Sonnet", "context": 200000, "tools": true, "vision": true },
+        { "id": "google/gemini-2.0-flash-001", "displayName": "Gemini 2.0 Flash", "context": 1000000, "tools": true, "vision": true },
+        { "id": "meta-llama/llama-3.3-70b-instruct", "displayName": "Llama 3.3 70B Instruct", "context": 131072, "tools": true, "vision": false },
+        { "id": "deepseek/deepseek-chat", "displayName": "DeepSeek Chat", "context": 65536, "tools": true, "vision": false },
+        { "id": "qwen/qwen-2.5-72b-instruct", "displayName": "Qwen 2.5 72B Instruct", "context": 32768, "tools": true, "vision": false },
+        { "id": "google/gemini-2.0-flash-exp:free", "displayName": "Gemini 2.0 Flash (free)", "context": 1000000, "tools": false, "vision": true }
+      ]
     },
     {
       "id": "ollama",
@@ -36,14 +46,18 @@
       "baseUrl": "http://localhost:11434/v1",
       "apiKeyUrl": null,
       "requiresApiKey": false,
-      "models": []
+      "models": [
+        { "id": "llama3.2", "displayName": "llama3.2", "context": 131072, "tools": true, "vision": false },
+        { "id": "qwen2.5", "displayName": "qwen2.5", "context": 131072, "tools": true, "vision": false },
+        { "id": "mistral", "displayName": "mistral", "context": 131072, "tools": true, "vision": false }
+      ]
     },
     {
       "id": "custom",
       "displayName": "Custom endpoint",
       "baseUrl": "",
       "apiKeyUrl": null,
-      "requiresApiKey": true,
+      "requiresApiKey": false,
       "models": []
     }
   ]
