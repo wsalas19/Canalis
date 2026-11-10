@@ -328,7 +328,7 @@ const Dock = memo(function Dock() {
     }
   }, [isAnyInteraction]);
 
-  const isHidden = ((dockMode === 'smart' || dockMode === 'peek') && isFullscreen) ||
+  const isHidden = isFullscreen ||
     (!startupAnimating && (
       (dockMode === 'smart' && isOverlapped && interactionState === 'none') ||
       (dockMode === 'peek' && interactionState === 'none')

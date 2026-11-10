@@ -473,6 +473,7 @@ unsafe extern "system" fn focus_event_proc(
     if hwnd.0.is_null() { return; }
     // Foreground moved — e.g. Snipping Tool opened/closed or got minimised.
     CAPTURE_RECHECK.store(true, Ordering::Relaxed);
+    CAPTURE_LAST_SCAN_MS.store(0, Ordering::Relaxed);
     wake_visibility_worker();
     wake_style_guard();
     use windows::Win32::UI::WindowsAndMessaging::{IsWindow, GetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW};
@@ -1573,6 +1574,13 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                     is_known_shell = false;
                 }
 
+                // Some exclusive/borderless fullscreen games have window rects that don't
+                // cover the monitor in the way is_window_fullscreen expects. The shell's
+                // own notification-state query catches those.
+                if fg_info.is_some() && !is_known_shell && shell_fullscreen_state() {
+                    current_is_fs = true;
+                }
+
                 // Overlap only counts on the monitor the foreground window is on.
                 let monitor_of = |label: &str| {
                     handle_visibility.get_webview_window(label)
@@ -1601,6 +1609,10 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
 
                 crate::state::set_overlap(crate::state::dock_overlap(), "dock", if effective_dock_overlap { 1 } else { 0 });
                 crate::state::set_overlap(crate::state::notch_overlap(), "main", if should_notch_overlap { 1 } else { 0 });
+                let prev_fs = CURRENT_FOREGROUND_FULLSCREEN.load(Ordering::Relaxed);
+                if prev_fs != current_is_fs {
+                    crate::diagnostics::log(&format!("fullscreen: {} (shell)", current_is_fs));
+                }
                 CURRENT_FOREGROUND_FULLSCREEN.store(current_is_fs, Ordering::Relaxed);
                 let fullscreen_on_dock = current_is_fs && fg_on("dock");
                 CURRENT_FOREGROUND_FULLSCREEN_ON_DOCK.store(fullscreen_on_dock, Ordering::Relaxed);
@@ -1723,7 +1735,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
             // (throttled to coalesce bursts of window events).
             let scan_now = now_ms();
             if CAPTURE_RECHECK.load(Ordering::Relaxed)
-                && scan_now - CAPTURE_LAST_SCAN_MS.load(Ordering::Relaxed) >= 400
+                && scan_now - CAPTURE_LAST_SCAN_MS.load(Ordering::Relaxed) >= 250
             {
                 CAPTURE_RECHECK.store(false, Ordering::Relaxed);
                 CAPTURE_LAST_SCAN_MS.store(scan_now, Ordering::Relaxed);
@@ -2015,6 +2027,7 @@ static MH_CACHED_NOTCH_MON_SIZE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 static CAPTURE_UI_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CAPTURE_RECHECK: AtomicBool = AtomicBool::new(true);
 static CAPTURE_LAST_SCAN_MS: AtomicI64 = AtomicI64::new(0);
+static CAPTURE_PREV_VISIBLE: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
@@ -2045,12 +2058,36 @@ unsafe extern "system" fn capture_ui_enum_proc(hwnd: HWND, lparam: LPARAM) -> BO
         }
     }
 
+    // Packaged WinUI Snipping Tool windows are hosted by ApplicationFrameHost.exe,
+    // so the process name check can't see them. Fall back to titles/classes.
+    if !*found {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+        let mut text = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut text);
+        let title = String::from_utf16_lossy(&text[..len as usize]).to_lowercase();
+        if title.contains("snipping tool")
+            || title.contains("screen snip")
+            || title.contains("snip & sketch")
+            || title.contains("snip and sketch")
+            || title.contains("screen sketch")
+            || title.contains("screen clipping")
+            || title.contains("ekran alıntısı")
+        {
+            *found = true;
+        }
+    }
+
     if !*found {
         use windows::Win32::UI::WindowsAndMessaging::GetClassNameA;
         let mut class_buf = [0u8; 256];
         let len = GetClassNameA(hwnd, &mut class_buf);
         let class = std::str::from_utf8(&class_buf[..len as usize]).unwrap_or("").to_lowercase();
-        if class.contains("snipping") { *found = true; }
+        if class.contains("snipping")
+            || class.contains("screenclipping")
+            || class.contains("screensketch")
+        {
+            *found = true;
+        }
     }
 
     BOOL(1)
@@ -2069,26 +2106,46 @@ fn apply_capture_ui_state(app: &AppHandle, active: bool) {
     if SHUTTING_DOWN.load(Ordering::Relaxed) {
         return;
     }
-    for (label, win) in app.webview_windows() {
-        if crate::state::is_notch_label(&label) {
-            if active {
-                let _ = win.set_ignore_cursor_events(true);
-                let _ = win.hide();
-            } else {
+    let is_hud = |label: &str| {
+        crate::state::is_notch_label(label)
+            || crate::state::is_dock_label(label)
+            || label == "overlay"
+            || label == "bottom-corners"
+    };
+    if active {
+        let mut prev = std::collections::HashMap::new();
+        for (label, win) in app.webview_windows() {
+            if !is_hud(&label) {
+                continue;
+            }
+            prev.insert(label.clone(), win.is_visible().unwrap_or(false));
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.hide();
+        }
+        if let Ok(mut slot) = CAPTURE_PREV_VISIBLE.lock() {
+            *slot = Some(prev);
+        }
+    } else {
+        let prev = CAPTURE_PREV_VISIBLE
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take())
+            .unwrap_or_default();
+        for (label, win) in app.webview_windows() {
+            if !is_hud(&label) {
+                continue;
+            }
+            let _ = win.set_ignore_cursor_events(false);
+            if prev.get(&label).copied().unwrap_or(false) {
                 let _ = win.show();
-                if crate::state::get_flag(crate::state::main_appbar_registered(), &label) {
-                    register_appbar(win.clone());
-                } else if let Ok(hwnd) = win.hwnd() {
-                    re_assert_topmost(hwnd);
+                if crate::state::is_notch_label(&label) {
+                    if crate::state::get_flag(crate::state::main_appbar_registered(), &label) {
+                        register_appbar(win.clone());
+                    } else if let Ok(hwnd) = win.hwnd() {
+                        re_assert_topmost(hwnd);
+                    }
                 }
             }
-        } else if crate::state::is_dock_label(&label) && active {
-            let _ = win.set_ignore_cursor_events(true);
-        }
-    }
-    if active {
-        if let Some(ov_win) = app.get_webview_window("overlay") {
-            let _ = ov_win.set_ignore_cursor_events(true);
         }
     }
     // Force the mouse hook to re-evaluate hit-testing on the next move.
@@ -2097,6 +2154,7 @@ fn apply_capture_ui_state(app: &AppHandle, active: bool) {
     MH_LAST_OV_IGNORE.store(-1, Ordering::Relaxed);
     if let Ok(mut m) = crate::state::dock_extra_last_ignore().lock() { for v in m.values_mut() { *v = -1; } }
     if let Ok(mut m) = crate::state::notch_extra_last_ignore().lock() { for v in m.values_mut() { *v = -1; } }
+    crate::diagnostics::log(&format!("capture-ui: active={active}"));
 }
 
 static MOUSE_X: AtomicI32 = AtomicI32::new(0);
@@ -2279,6 +2337,9 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 
 fn in_show_desktop_corner(x: i32, y: i32) -> bool {
     const CORNER: i32 = 6;
+    if CAPTURE_UI_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
     if CURRENT_FOREGROUND_FULLSCREEN.load(Ordering::Relaxed) {
         return false;
     }
@@ -2301,10 +2362,26 @@ fn in_show_desktop_corner(x: i32, y: i32) -> bool {
     x >= right - CORNER && x < right && y >= bottom - CORNER && y < bottom
 }
 
-/// Smart and Peek notches stay hidden while a fullscreen window covers their monitor.
-fn notch_suppressed(app_handle: &AppHandle, label: &str) -> bool {
+/// Shell-level fullscreen detection. QUNS_RUNNING_D3D_FULL_SCREEN is exclusive
+/// fullscreen; QUNS_BUSY and QUNS_PRESENTATION_MODE cover borderless games and
+/// fullscreen apps the rect heuristics miss.
+fn shell_fullscreen_state() -> bool {
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState,
+        QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+    };
+    if let Ok(state) = unsafe { SHQueryUserNotificationState() } {
+        state == QUNS_RUNNING_D3D_FULL_SCREEN
+            || state == QUNS_BUSY
+            || state == QUNS_PRESENTATION_MODE
+    } else {
+        false
+    }
+}
+
+/// Smart, Peek and fixed notches stay hidden while a fullscreen window covers their monitor.
+fn notch_suppressed(_app_handle: &AppHandle, label: &str) -> bool {
     crate::state::get_flag(crate::state::notch_fullscreen(), label)
-        && crate::monitors::resolve_mode_for_label(app_handle, crate::types::WindowKind::Notch, label) != "fixed"
 }
 
 fn dock_edge_hover_allowed(fullscreen_on_dock: bool, at_bottom_edge: bool, dock_hovered: bool) -> bool {

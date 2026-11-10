@@ -571,7 +571,7 @@ function AppNotch() {
   const notchModeInitial = useRef(true);
 
   const isAnyInteraction = isHovered || isNotchHovered || isEdgeHovered;
-  const isHidden = ((notchMode === 'smart' || notchMode === 'peek') && isFullscreen) ||
+  const isHidden = isFullscreen ||
     (!startupAnimating && nectarMode !== 'tour' && (
       (notchMode === 'smart' && isOverlapped && interactionState === 'none') ||
       (notchMode === 'peek' && interactionState === 'none' && !eventPeek)
@@ -602,9 +602,9 @@ function AppNotch() {
   // Tell the backend when the notch is hidden (smart/peek) so it stays click-through.
   useEffect(() => {
     if (isNotchWindow) {
-      invoke('set_notch_hidden', { hidden: !isVisible || isHidden }).catch(() => { });
+      invoke('set_notch_hidden', { hidden: isHidden }).catch(() => { });
     }
-  }, [isVisible, isHidden, isNotchWindow]);
+  }, [isHidden, isNotchWindow]);
 
   useEffect(() => {
     let lastSent = "";
