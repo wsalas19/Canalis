@@ -55,6 +55,44 @@ fn legacy_stored_key() -> Option<String> {
     legacy_entry().ok()?.get_password().ok()
 }
 
+fn provider_stored_key(provider_id: &str) -> Option<String> {
+    provider_entry(provider_id).ok()?.get_password().ok()
+}
+
+/// Pre-registry installs stored one key under `api-key`. Move it into the
+/// selected provider's own credential so a single key cannot make two
+/// providers look connected (and so disconnecting one cannot disconnect the
+/// other). Safe to call repeatedly: it is a no-op when no legacy key exists.
+fn migrate_legacy_key(app: &tauri::AppHandle) {
+    let Some(legacy) = legacy_stored_key() else { return };
+    let selected = crate::utils::get_setting_str(app, "nectar-ai-provider")
+        .unwrap_or_else(|| "google-gemini".to_string());
+
+    // Ollama is keyless; do not attach an unrelated legacy key to it.
+    if selected == "ollama" {
+        return;
+    }
+
+    // If the selected provider already has its own credential, the legacy
+    // entry is stale: remove it so it cannot make google/custom look connected.
+    if provider_stored_key(&selected).is_some() {
+        if let Ok(entry) = legacy_entry() {
+            let _ = entry.delete_credential();
+        }
+        return;
+    }
+
+    // Custom endpoints may use the old key too, even though the registry marks
+    // them keyless. Move it there as well.
+    if let Ok(entry) = provider_entry(&selected) {
+        if entry.set_password(&legacy).is_ok() {
+            if let Ok(legacy_entry) = legacy_entry() {
+                let _ = legacy_entry.delete_credential();
+            }
+        }
+    }
+}
+
 /// Key for one provider: its own credential first, then the legacy single key.
 /// Pre-registry installs stored one key; it belonged to Google Gemini by
 /// default, and Custom endpoints used it too.
@@ -96,6 +134,7 @@ fn provider_requires_api_key(provider_id: &str) -> bool {
 /// selected them (and, for custom, set a base URL) or stored a key anyway — a
 /// fresh install must not look connected just because Ollama needs no key.
 fn connected_provider_ids(app: &tauri::AppHandle) -> Vec<String> {
+    migrate_legacy_key(app);
     let Ok(list) = ai_providers() else {
         return Vec::new();
     };
@@ -210,6 +249,7 @@ pub fn ai_set_provider_key(app: AppHandle, provider_id: String, key: String) -> 
     if ai_providers().ok().map(|l| l.iter().any(|p| p.id == provider_id)) != Some(true) {
         return Err("Unknown AI provider.".to_string());
     }
+    migrate_legacy_key(&app);
     let requires = provider_requires_api_key(&provider_id);
     if key.is_empty() {
         if requires {
@@ -1251,7 +1291,14 @@ fn request_error(error: &reqwest::Error) -> String {
 fn status_error(status: reqwest::StatusCode, body: &str) -> String {
     match status.as_u16() {
         401 | 403 => "The API key was rejected. Check it in AI settings.".to_string(),
-        404 => "The endpoint answered 404. Check the base URL.".to_string(),
+        404 => {
+            let detail = preview(body, 200);
+            if detail.to_ascii_lowercase().contains("model") {
+                format!("The selected model is not available. Pick another model in the chat composer. ({detail})")
+            } else {
+                "The endpoint answered 404. Check the base URL.".to_string()
+            }
+        }
         429 => "The provider is rate limiting. Try again in a moment.".to_string(),
         code => {
             let detail = preview(body, 200);
@@ -1420,6 +1467,7 @@ fn system_context_message(app: &AppHandle) -> Option<ChatMessage> {
 /// Every failure path is scrubbed before it leaves this module: the request
 /// carries the key, so no error string may contain it.
 async fn run_chat(app: &AppHandle, request: &ChatRequest) -> Result<Finished, String> {
+    migrate_legacy_key(app);
     let provider_id = request
         .provider_id
         .clone()
@@ -2102,10 +2150,12 @@ mod tests {
         let openrouter = by_id("openrouter");
         assert!(!openrouter.models.is_empty());
         assert!(openrouter.models.iter().any(|m| m.id == "openai/gpt-4o-mini"));
-        // gemini-1.5-flash-latest stays first (the default); 2.0 flash exists.
+        // gemini-3.5-flash stays first (the default); 3.5-lite and 3.8 exist, and
+        // the retired 1.5 ids are gone.
         let gemini = by_id("google-gemini");
-        assert_eq!(gemini.models[0].id, "gemini-1.5-flash-latest");
-        assert!(gemini.models.iter().any(|m| m.id == "gemini-2.0-flash"));
+        assert_eq!(gemini.models[0].id, "gemini-3.5-flash");
+        assert!(gemini.models.iter().any(|m| m.id == "gemini-3.8-flash"));
+        assert!(!gemini.models.iter().any(|m| m.id == "gemini-1.5-flash-latest"));
         let ollama = by_id("ollama");
         assert!(ollama.models.iter().any(|m| m.id == "llama3.2"));
     }

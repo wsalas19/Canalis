@@ -100,7 +100,7 @@ function readBool(val: string | null): boolean {
 // sync with Chat.tsx.
 export const DEFAULT_AI_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta/openai/";
-export const DEFAULT_AI_MODEL = "gemini-1.5-flash-latest";
+export const DEFAULT_AI_MODEL = "gemini-3.5-flash";
 
 function parseDrives(val: string | null): string[] {
   try {
@@ -350,6 +350,18 @@ export function useSettings() {
       apply(getVal("nectar-ai-context-limit"), setAiContextLimit, (v) => v || "0");
       apply(getVal("nectar-ai-base-url"), setAiBaseUrl, (v) => v || DEFAULT_AI_BASE_URL);
       apply(getVal("nectar-ai-model"), setAiModel, (v) => v || DEFAULT_AI_MODEL);
+      // Retired Gemini ids cannot serve new keys; move them to the current default.
+      const storedProvider = getVal("nectar-ai-provider") || "";
+      const storedModel = getVal("nectar-ai-model") || DEFAULT_AI_MODEL;
+      const retiredGeminiModels = new Set([
+        "gemini-1.5-flash-latest",
+        "gemini-1.5-pro-latest",
+        "gemini-2.0-flash",
+      ]);
+      if ((storedProvider === "google-gemini" || storedProvider === "") && retiredGeminiModels.has(storedModel)) {
+        setAiModel(DEFAULT_AI_MODEL);
+        saveSetting("nectar-ai-model", DEFAULT_AI_MODEL);
+      }
       // Migration for a missing nectar-ai-provider happens in the effect
       // below, once the provider registry has been fetched.
       const providerVal = getVal("nectar-ai-provider");

@@ -489,14 +489,6 @@ button {
   animation-delay: 0.3s;
 }
 
-.chat-error-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  max-width: 78%;
-}
-
 .chat-tool-status {
   display: flex;
   align-items: center;
@@ -602,13 +594,6 @@ button {
 .chat-tool-card-expanded .chat-tool-card-body {
   -webkit-line-clamp: unset;
   cursor: default;
-}
-
-.chat-error {
-  min-width: 0;
-  font-size: var(--text-caption-strong);
-  color: var(--chat-danger);
-  overflow-wrap: anywhere;
 }
 
 .chat-ghost {
@@ -905,6 +890,39 @@ button {
 
 .chat-model-menu-footer:hover {
   color: var(--chat-text);
+}
+
+.chat-error-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--chat-danger) 40%, var(--chat-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--chat-danger) 8%, transparent);
+  box-sizing: border-box;
+}
+
+.chat-error-banner-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-caption-strong);
+  color: var(--chat-danger);
+  overflow-wrap: anywhere;
+}
+
+.chat-error-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.chat-error-count {
+  font-size: var(--text-caption);
+  color: var(--chat-muted);
 }
 
 .chat-connect-banner {

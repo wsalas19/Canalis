@@ -82,7 +82,7 @@ const PROVIDER_KEY = "nectar-ai-provider";
 const TOOLS_KEY = "nectar-ai-tools-enabled";
 const MARKDOWN_KEY = "nectar-ai-render-markdown";
 const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
-const DEFAULT_MODEL = "gemini-1.5-flash-latest";
+const DEFAULT_MODEL = "gemini-3.5-flash";
 const DEFAULT_PROVIDER = "google-gemini";
 const MAX_INPUT_HEIGHT = 160;
 
@@ -449,6 +449,8 @@ function ChatWindow() {
   }, [refreshSessions]);
 
   const activeMessages = (activeId ? messages[activeId] : undefined) ?? EMPTY;
+  const errorMessages = activeMessages.filter((m) => m.error);
+  const activeError = errorMessages.length > 0 ? errorMessages[errorMessages.length - 1] : null;
   const activeSession = sessions.find((s) => s.id === activeId) ?? null;
   const busy = streamingId !== null;
 
@@ -693,6 +695,32 @@ function ChatWindow() {
     startStream(activeId, history);
   };
 
+  const dismissError = (messageId: string) => {
+    if (!activeId) return;
+    setMessages((prev) => {
+      const list = prev[activeId] ?? [];
+      return {
+        ...prev,
+        [activeId]: list
+          .filter((m) => m.id !== messageId || Boolean(m.content.trim()))
+          .map((m) => (m.id === messageId ? { ...m, error: undefined } : m)),
+      };
+    });
+  };
+
+  const dismissAllErrors = () => {
+    if (!activeId) return;
+    setMessages((prev) => {
+      const list = prev[activeId] ?? [];
+      return {
+        ...prev,
+        [activeId]: list
+          .filter((m) => !m.error || Boolean(m.content.trim()))
+          .map((m) => (m.error ? { ...m, error: undefined } : m)),
+      };
+    });
+  };
+
   const openSession = async (id: string) => {
     if (id === activeId) return;
     setActiveId(id);
@@ -845,6 +873,7 @@ function ChatWindow() {
                   m.role === "assistant" &&
                   !streamingBubble &&
                   !m.error;
+                if (m.error && !m.content && !streamingBubble) return null;
                 return (
                   <div key={m.id} className={`chat-msg ${m.role}`}>
                     {m.content && useMarkdown ? (
@@ -940,24 +969,39 @@ function ChatWindow() {
                         </div>
                       </div>
                     )}
-                    {m.error && (
-                      <div className="chat-error-row">
-                        <span className="chat-error">{m.error}</span>
-                        <button
-                          className="chat-ghost small"
-                          onClick={() => retry(m.id)}
-                          disabled={busy || m.role !== "assistant"}
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
                   </div>
                 );
               })}
             </div>
 
             <div className="chat-composer-area">
+              {activeError && (
+                <div className="chat-error-banner">
+                  <span className="chat-error-banner-text">{activeError.error}</span>
+                  <div className="chat-error-banner-actions">
+                    {errorMessages.length > 1 && (
+                      <span className="chat-error-count">
+                        {t("assistant.errorCount", { count: errorMessages.length })}
+                      </span>
+                    )}
+                    <button
+                      className="chat-ghost small"
+                      onClick={() => retry(activeError.id)}
+                      disabled={busy || !canSend}
+                    >
+                      {t("assistant.retry")}
+                    </button>
+                    <button className="chat-ghost small" onClick={() => dismissError(activeError.id)}>
+                      {t("assistant.dismiss")}
+                    </button>
+                    {errorMessages.length > 1 && (
+                      <button className="chat-ghost small" onClick={dismissAllErrors}>
+                        {t("assistant.dismissAll")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {connectionsLoaded && !hasAnyProvider && (
                 <div className="chat-connect-banner">
                   <span>{t("assistant.connectPrompt")}</span>

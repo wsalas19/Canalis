@@ -1013,7 +1013,7 @@ function AppNotch() {
       : connectedIds[0] ?? requestedProviderId;
     const providers = aiProviderList.length ? aiProviderList : await fetchAiProviders();
     const provider = providers.find((p) => p.id === providerId);
-    const requestedModel = readStr("nectar-ai-model", "gemini-1.5-flash-latest").trim();
+    const requestedModel = readStr("nectar-ai-model", "gemini-3.5-flash").trim();
     const requestedBaseUrl = readStr(
       "nectar-ai-base-url",
       "https://generativelanguage.googleapis.com/v1beta/openai/",

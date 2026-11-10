@@ -1593,6 +1593,8 @@ input:checked + .slider:before {
   gap: 6px;
   width: 100%;
   box-sizing: border-box;
+  /* Provider cards need the same inset as normal setting rows. */
+  padding: 8px 14px 2px;
 }
 
 .ai-provider-card {
@@ -1680,6 +1682,13 @@ input:checked + .slider:before {
 .ai-provider-hint {
   font-size: var(--text-caption-strong);
   color: var(--text-muted);
+}
+
+/* Section-level hint directly inside a settings group (connection description,
+   disconnected-provider warning, default-model hint). */
+.setting-group > .ai-provider-hint {
+  padding: 10px 14px 0;
+  margin: 0;
 }
 
 /* Inline key form inside a provider card */
